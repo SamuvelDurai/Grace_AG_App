@@ -184,4 +184,19 @@
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
+
+    <!-- Staff Profile & Role-Exclusive Notifications / Settings -->
+    <string name="notif_channel_pastoral_care_name">Pastoral Care &amp; Prayer Alerts</string>
+    <string name="notif_channel_pastoral_care_desc">Exclusive alerts for pastors: hospital visits, home blessings, prayers &amp; approvals</string>
+    <string name="notif_channel_admin_gov_name">Admin Security &amp; Governance</string>
+    <string name="notif_channel_admin_gov_desc">Exclusive alerts for Super Admin: role updates, pastor invites &amp; account reviews</string>
+    <string name="my_profile_details">My Profile &amp; Details</string>
+    <string name="pastor_profile_title">Pastor Profile &amp; Ministry Details</string>
+    <string name="admin_profile_title">Super Admin Profile &amp; Details</string>
+    <string name="pastor_exclusive_alerts_title">Exclusive Pastor Alerts</string>
+    <string name="pastor_exclusive_alerts_subtitle">Pastoral care visits, prayers, member approvals &amp; weekly birthdays</string>
+    <string name="admin_exclusive_alerts_title">Exclusive Admin Alerts</string>
+    <string name="admin_exclusive_alerts_subtitle">Security audit trail, account approvals &amp; church config updates</string>
+    <string name="pastor_exclusive_settings_title">Pastor Exclusive Settings</string>
+    <string name="admin_exclusive_settings_title">Super Admin Exclusive Settings</string>
 </resources>

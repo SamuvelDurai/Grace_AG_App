@@ -30,10 +30,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Church
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.VolunteerActivism
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -71,6 +75,7 @@ import com.example.R
 import com.example.core.localization.LanguageManager
 import com.example.core.model.ChurchConfig
 import com.example.core.model.UserProfile
+import com.example.core.model.UserRole
 import com.example.core.notifications.DailyVerseAlarmScheduler
 import com.example.core.notifications.NotificationHelper
 import com.example.presentation.auth.AuthViewModel
@@ -97,10 +102,12 @@ fun ChurchSettingsDrawerContent(
   viewModel: AuthViewModel,
   onCloseDrawer: () -> Unit,
   modifier: Modifier = Modifier,
-  churchConfig: ChurchConfig = ChurchConfig()
+  churchConfig: ChurchConfig = ChurchConfig(),
+  onOpenProfile: (() -> Unit)? = null
 ) {
   val context = LocalContext.current
   val churchId = userProfile.churchId.ifBlank { "church_main" }
+  val isTamil = currentLanguage == LanguageManager.LANG_TAMIL
   val prefs = remember(context) {
     context.applicationContext.getSharedPreferences(NotificationHelper.PREFS_NAME, android.content.Context.MODE_PRIVATE)
   }
@@ -110,6 +117,18 @@ fun ChurchSettingsDrawerContent(
   }
   var verseReminderEnabled by remember {
     mutableStateOf(prefs.getBoolean(NotificationHelper.PREF_DAILY_VERSE, true))
+  }
+  var pastorCareEnabled by remember {
+    mutableStateOf(NotificationHelper.isPastorCareAlertsEnabled(context))
+  }
+  var pastorPrayerEnabled by remember {
+    mutableStateOf(NotificationHelper.isPastorPrayerAlertsEnabled(context))
+  }
+  var adminSecurityEnabled by remember {
+    mutableStateOf(NotificationHelper.isAdminSecurityAlertsEnabled(context))
+  }
+  var adminApprovalEnabled by remember {
+    mutableStateOf(NotificationHelper.isAdminApprovalAlertsEnabled(context))
   }
   var hasPermission by remember {
     mutableStateOf(NotificationHelper.hasNotificationPermission(context))
@@ -259,6 +278,46 @@ fun ChurchSettingsDrawerContent(
                   fontWeight = FontWeight.Medium
                 )
               )
+            }
+          }
+
+          if (onOpenProfile != null) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = Color.White.copy(alpha = 0.16f),
+              border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clickable {
+                  onCloseDrawer()
+                  onOpenProfile()
+                }
+                .testTag("drawer_open_profile_button")
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+              ) {
+                Icon(
+                  imageVector = Icons.Default.Person,
+                  contentDescription = null,
+                  tint = TextWhite,
+                  modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                  text = stringResource(id = R.string.my_profile_details),
+                  style = MaterialTheme.typography.labelMedium.copy(
+                    color = TextWhite,
+                    fontWeight = FontWeight.Bold
+                  )
+                )
+              }
             }
           }
         }
@@ -550,6 +609,62 @@ fun ChurchSettingsDrawerContent(
                   checkedTrackColor = ClassicChurchBlue
                 ),
                 modifier = Modifier.testTag("drawer_notices_switch")
+              )
+            }
+
+            if (userProfile.userRole == UserRole.PASTOR) {
+              HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 8.dp))
+              RoleNotifToggleRow(
+                icon = Icons.Default.Favorite,
+                title = if (isTamil) "போதகர் பராமரிப்பு எச்சரிக்கைகள்" else "Pastoral Care Alerts",
+                subtitle = if (isTamil) "மருத்துவமனை & இல்ல சந்திப்பு" else "Hospital, home visits & today's care",
+                checked = pastorCareEnabled,
+                testTag = "drawer_pastor_care_switch",
+                onCheckedChange = { enabled ->
+                  pastorCareEnabled = enabled
+                  NotificationHelper.setPreference(context, NotificationHelper.PREF_PASTOR_CARE_ALERTS, enabled)
+                  NotificationHelper.syncFcmSubscriptions(context, churchId, userProfile.userRole)
+                }
+              )
+              HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 8.dp))
+              RoleNotifToggleRow(
+                icon = Icons.Default.VolunteerActivism,
+                title = if (isTamil) "ஜெப விண்ணப்ப எச்சரிக்கைகள்" else "Prayer Request Alerts",
+                subtitle = if (isTamil) "புதிய விசுவாசி ஜெப விண்ணப்பங்கள்" else "Instant believer prayer notifications",
+                checked = pastorPrayerEnabled,
+                testTag = "drawer_pastor_prayer_switch",
+                onCheckedChange = { enabled ->
+                  pastorPrayerEnabled = enabled
+                  NotificationHelper.setPreference(context, NotificationHelper.PREF_PASTOR_PRAYER_ALERTS, enabled)
+                  NotificationHelper.syncFcmSubscriptions(context, churchId, userProfile.userRole)
+                }
+              )
+            } else if (userProfile.userRole == UserRole.SUPER_ADMIN) {
+              HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 8.dp))
+              RoleNotifToggleRow(
+                icon = Icons.Default.Security,
+                title = if (isTamil) "பாதுகாப்பு & தணிக்கை எச்சரிக்கை" else "Admin Security Alerts",
+                subtitle = if (isTamil) "பங்கு மாற்றம் & போதகர் அழைப்பு" else "Role changes & governance audit logs",
+                checked = adminSecurityEnabled,
+                testTag = "drawer_admin_security_switch",
+                onCheckedChange = { enabled ->
+                  adminSecurityEnabled = enabled
+                  NotificationHelper.setPreference(context, NotificationHelper.PREF_ADMIN_SECURITY_ALERTS, enabled)
+                  NotificationHelper.syncFcmSubscriptions(context, churchId, userProfile.userRole)
+                }
+              )
+              HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 8.dp))
+              RoleNotifToggleRow(
+                icon = Icons.Default.HowToReg,
+                title = if (isTamil) "கணக்கு ஒப்புதல் எச்சரிக்கை" else "Account Approval Alerts",
+                subtitle = if (isTamil) "புதிய உறுப்பினர் விண்ணப்பங்கள்" else "Pending membership applications",
+                checked = adminApprovalEnabled,
+                testTag = "drawer_admin_approval_switch",
+                onCheckedChange = { enabled ->
+                  adminApprovalEnabled = enabled
+                  NotificationHelper.setPreference(context, NotificationHelper.PREF_ADMIN_APPROVAL_ALERTS, enabled)
+                  NotificationHelper.syncFcmSubscriptions(context, churchId, userProfile.userRole)
+                }
               )
             }
 

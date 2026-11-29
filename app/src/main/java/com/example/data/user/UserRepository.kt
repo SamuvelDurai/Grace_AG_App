@@ -195,7 +195,64 @@ class UserRepository(private val db: FirebaseFirestore) {
     if (profile.photoUrl.isNotBlank()) {
       payload["photoUrl"] = profile.photoUrl
     }
+    if (profile.designation.isNotBlank()) payload["designation"] = profile.designation
+    if (profile.bio.isNotBlank()) payload["bio"] = profile.bio
+    if (profile.dateOfBirth.isNotBlank()) payload["dateOfBirth"] = profile.dateOfBirth
+    if (profile.officeHours.isNotBlank()) payload["officeHours"] = profile.officeHours
+    if (profile.address.isNotBlank()) payload["address"] = profile.address
+    if (profile.ministryFocus.isNotBlank()) payload["ministryFocus"] = profile.ministryFocus
+    if (profile.servingSince.isNotBlank()) payload["servingSince"] = profile.servingSince
 
+    try {
+      docRef.set(payload, SetOptions.merge()).await()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+      throw e
+    }
+  }
+
+  suspend fun updateStaffProfileDetails(profile: UserProfile): Result<Unit> = runCatching {
+    val currentUid = auth.currentUser?.uid ?: throw IllegalStateException("Not signed in")
+    val uid = profile.uid.ifBlank { currentUid }
+    val docRef = db.collection("users").document(uid)
+
+    val payload = hashMapOf<String, Any?>(
+      "displayName" to profile.displayName.trim(),
+      "phoneNumber" to profile.phoneNumber.trim(),
+      "email" to profile.email.trim(),
+      "designation" to profile.designation.trim(),
+      "bio" to profile.bio.trim(),
+      "dateOfBirth" to profile.dateOfBirth.trim(),
+      "officeHours" to profile.officeHours.trim(),
+      "address" to profile.address.trim(),
+      "ministryFocus" to profile.ministryFocus.trim(),
+      "servingSince" to profile.servingSince.trim(),
+      "profileCompleted" to true,
+      "updatedAt" to FieldValue.serverTimestamp()
+    )
+    if (profile.photoUrl.isNotBlank()) {
+      payload["photoUrl"] = profile.photoUrl
+    }
+
+    try {
+      docRef.set(payload, SetOptions.merge()).await()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+      throw e
+    }
+  }
+
+  suspend fun updateUserPhoto(uid: String, photoUrl: String): Result<Unit> = runCatching {
+    val targetUid = uid.ifBlank { auth.currentUser?.uid ?: throw IllegalStateException("Not signed in") }
+    val docRef = db.collection("users").document(targetUid)
+    val payload = hashMapOf<String, Any?>(
+      "photoUrl" to photoUrl,
+      "updatedAt" to FieldValue.serverTimestamp()
+    )
     try {
       docRef.set(payload, SetOptions.merge()).await()
     } catch (e: CancellationException) {

@@ -20,6 +20,13 @@ data class UserProfile(
   val photoUrl: String = "",
   val fcmToken: String = "",
   val profileCompleted: Boolean = false,
+  val designation: String = "",
+  val bio: String = "",
+  val dateOfBirth: String = "",
+  val officeHours: String = "",
+  val address: String = "",
+  val ministryFocus: String = "",
+  val servingSince: String = "",
   @ServerTimestamp val createdAt: Timestamp? = null,
   @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

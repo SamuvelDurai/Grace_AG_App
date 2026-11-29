@@ -525,6 +525,58 @@ class AuthViewModel(
     }
   }
 
+  fun updateStaffProfile(
+    updatedProfile: UserProfile,
+    onResult: (Result<UserProfile>) -> Unit
+  ) {
+    val current = (_uiState.value as? AuthUiState.Authenticated)?.profile
+      ?: sessionManager.getSavedProfile()
+    val merged = (current ?: updatedProfile).copy(
+      displayName = updatedProfile.displayName.trim(),
+      phoneNumber = updatedProfile.phoneNumber.trim(),
+      email = updatedProfile.email.trim(),
+      photoUrl = updatedProfile.photoUrl.ifBlank { current?.photoUrl.orEmpty() },
+      designation = updatedProfile.designation.trim(),
+      bio = updatedProfile.bio.trim(),
+      dateOfBirth = updatedProfile.dateOfBirth.trim(),
+      officeHours = updatedProfile.officeHours.trim(),
+      address = updatedProfile.address.trim(),
+      ministryFocus = updatedProfile.ministryFocus.trim(),
+      servingSince = updatedProfile.servingSince.trim(),
+      profileCompleted = true
+    )
+    viewModelScope.launch {
+      val result = userRepository.updateStaffProfileDetails(merged)
+      if (result.isSuccess) {
+        applyAuthenticatedProfile(merged)
+        onResult(Result.success(merged))
+      } else {
+        onResult(Result.failure(result.exceptionOrNull() ?: IllegalStateException("Failed to save profile")))
+      }
+    }
+  }
+
+  fun updateStaffPhoto(
+    photoDataUri: String,
+    onResult: (Result<String>) -> Unit
+  ) {
+    val current = (_uiState.value as? AuthUiState.Authenticated)?.profile
+      ?: sessionManager.getSavedProfile()
+    if (current == null) {
+      onResult(Result.failure(IllegalStateException("User session not found")))
+      return
+    }
+    viewModelScope.launch {
+      val result = userRepository.updateUserPhoto(current.uid, photoDataUri)
+      if (result.isSuccess) {
+        applyAuthenticatedProfile(current.copy(photoUrl = photoDataUri))
+        onResult(Result.success(photoDataUri))
+      } else {
+        onResult(Result.failure(result.exceptionOrNull() ?: IllegalStateException("Failed to save photo")))
+      }
+    }
+  }
+
   fun signOut(context: Context) {
     val credentialManager = CredentialManager.create(context)
     sessionManager.clearSession()

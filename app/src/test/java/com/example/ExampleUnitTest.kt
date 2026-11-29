@@ -1,6 +1,9 @@
 package com.example
 
 import com.example.core.model.ChurchCelebration
+import com.example.core.model.UserProfile
+import com.example.core.model.UserRole
+import com.example.core.notifications.NotificationHelper
 import com.example.core.theme.AppThemeMode
 import com.example.core.util.ProfilePhotoHelper
 import org.junit.Assert.*
@@ -65,5 +68,68 @@ class ExampleUnitTest {
 
     assertEquals(17, laterBday.daysUntil(dec29))
     assertFalse(laterBday.isWithinNextWeek(dec29))
+  }
+
+  @Test
+  fun notificationHelper_resolvesRoleExclusiveTopicSubscriptions() {
+    val pastorPlan = NotificationHelper.resolveTopicSubscriptions(
+      churchId = "church_main",
+      role = UserRole.PASTOR,
+      noticesEnabled = true,
+      dailyVerseEnabled = true,
+      pastorCareEnabled = true,
+      pastorPrayersEnabled = true,
+      pastorApprovalsEnabled = false,
+      pastorWeeklyBirthdaysEnabled = true
+    )
+    assertTrue(pastorPlan.subscribe.contains("church_main_pastor_care"))
+    assertTrue(pastorPlan.subscribe.contains("church_main_pastor_prayers"))
+    assertTrue(pastorPlan.subscribe.contains("church_main_weekly_birthdays"))
+    assertTrue(pastorPlan.unsubscribe.contains("church_main_pastor_approvals"))
+    assertTrue(pastorPlan.unsubscribe.contains("church_main_admin_security"))
+    assertTrue(pastorPlan.unsubscribe.contains("church_main_admin_approvals"))
+
+    val adminPlan = NotificationHelper.resolveTopicSubscriptions(
+      churchId = "church_main",
+      role = UserRole.SUPER_ADMIN,
+      noticesEnabled = true,
+      dailyVerseEnabled = false,
+      adminSecurityEnabled = true,
+      adminApprovalsEnabled = true
+    )
+    assertTrue(adminPlan.subscribe.contains("church_main_admin_security"))
+    assertTrue(adminPlan.subscribe.contains("church_main_admin_approvals"))
+    assertTrue(adminPlan.unsubscribe.contains("church_main_daily_verse"))
+    assertTrue(adminPlan.unsubscribe.contains("church_main_pastor_care"))
+
+    val believerPlan = NotificationHelper.resolveTopicSubscriptions(
+      churchId = "church_main",
+      role = UserRole.BELIEVER,
+      noticesEnabled = true,
+      dailyVerseEnabled = true
+    )
+    assertTrue(believerPlan.subscribe.contains("church_main_notices"))
+    assertTrue(believerPlan.subscribe.contains("church_main_daily_verse"))
+    assertTrue(believerPlan.unsubscribe.contains("church_main_pastor_care"))
+    assertTrue(believerPlan.unsubscribe.contains("church_main_pastor_prayers"))
+    assertTrue(believerPlan.unsubscribe.contains("church_main_admin_security"))
+  }
+
+  @Test
+  fun userProfile_preservesStaffProfileFields() {
+    val pastor = UserProfile(
+      uid = "p_1",
+      displayName = "Ps. David",
+      role = UserRole.PASTOR.name,
+      designation = "Senior Pastor",
+      ministryFocus = "Pastoral Care & Preaching",
+      officeHours = "Tue-Sat 10 AM - 5 PM",
+      servingSince = "2018",
+      bio = "Shepherding GRACE AG"
+    )
+    assertEquals(UserRole.PASTOR, pastor.userRole)
+    assertEquals("Senior Pastor", pastor.designation)
+    assertEquals("2018", pastor.servingSince)
+    assertEquals("Tue-Sat 10 AM - 5 PM", pastor.officeHours)
   }
 }

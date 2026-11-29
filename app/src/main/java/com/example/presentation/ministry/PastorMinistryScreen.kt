@@ -79,7 +79,11 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.runtime.rememberCoroutineScope
+import com.example.core.localization.LanguageManager
+import com.example.core.model.ChurchConfig
 import com.example.core.model.Sermon
+import com.example.core.model.UserProfile
+import com.example.presentation.common.PastorExclusiveSettingsTab
 import com.example.presentation.sermon.PublishSermonDialog
 import kotlinx.coroutines.launch
 
@@ -95,6 +99,11 @@ fun PastorMinistryScreen(
   churchId: String,
   currentLanguage: String,
   viewModel: AuthViewModel,
+  userProfile: UserProfile,
+  churchConfig: ChurchConfig,
+  languageManager: LanguageManager,
+  onOpenProfile: () -> Unit,
+  onNavigateToMembers: () -> Unit,
   initialTab: Int = 0,
   pastorName: String = "Senior Pastor",
   modifier: Modifier = Modifier
@@ -494,51 +503,18 @@ fun PastorMinistryScreen(
         }
 
         6 -> {
-          // Pastor Account & Session Controls
-          LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-          ) {
-            item {
-              Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-                border = BorderStroke(1.dp, SoftBlueBorder)
-              ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                  Text(
-                    text = "Pastoral Account",
-                    style = MaterialTheme.typography.titleMedium.copy(
-                      fontWeight = FontWeight.Bold,
-                      color = TextDeepNavy
-                    )
-                  )
-                  Spacer(modifier = Modifier.height(6.dp))
-                  Text(
-                    text = "Signed in as $pastorName (Approved Pastor). Manage Care Cells, Youth Groups, Church Events, Sermons, and Member Directory in real time.",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                      color = TextSlate,
-                      lineHeight = 20.sp
-                    )
-                  )
-                }
-              }
-            }
-
-            item {
-              OutlinedButton(
-                onClick = { viewModel.signOut(context) },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.5.dp, ErrorRed),
-                colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceWhite, contentColor = ErrorRed)
-              ) {
-                Text("Sign Out", color = ErrorRed, fontWeight = FontWeight.Bold)
-              }
-            }
-          }
+          PastorExclusiveSettingsTab(
+            userProfile = userProfile,
+            churchConfig = churchConfig,
+            languageManager = languageManager,
+            currentLanguage = currentLanguage,
+            viewModel = viewModel,
+            onOpenProfile = onOpenProfile,
+            onOpenCareAlerts = { selectedTab = 1 },
+            onOpenPrayers = { selectedTab = 0 },
+            onOpenDailyVerse = { selectedTab = 5 },
+            onOpenMembers = onNavigateToMembers
+          )
         }
       }
     }

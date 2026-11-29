@@ -37,9 +37,12 @@ import androidx.compose.material.icons.filled.Church
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Assessment
@@ -57,6 +60,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -104,23 +108,34 @@ import com.example.core.localization.LanguageManager
 import com.example.core.model.AccountStatus
 import com.example.core.model.BelieverMember
 import com.example.core.model.ChurchConfig
+import com.example.core.model.DailyVerseConfig
 import com.example.core.model.UserProfile
 import com.example.core.model.UserRole
 import com.example.core.util.ProfilePhotoHelper
 import com.example.data.admin.ChurchAdminRepository
+import com.example.data.announcement.AnnouncementRepository
+import com.example.data.content.BibleContentRepository
 import com.example.data.event.ChurchEventRepository
 import com.example.data.fellowship.FellowshipRepository
 import com.example.data.member.MemberRepository
 import com.example.presentation.auth.AuthUiState
 import com.example.presentation.auth.AuthViewModel
+import com.example.presentation.common.AdminExclusiveNotificationsCard
 import com.example.presentation.common.AnimatedEntranceItem
 import com.example.presentation.common.ChurchPageHeroBanner
 import com.example.presentation.common.ChurchSettingsDrawerContent
+import com.example.presentation.common.InlineLanguagePreferenceCard
 import com.example.presentation.common.MemberAvatar
 import com.example.presentation.common.MemberPhotoPreviewDialog
+import com.example.presentation.common.NotificationCenterDialog
+import com.example.presentation.common.QuickControlActionRow
+import com.example.presentation.common.RoleAlertHighlight
 import com.example.presentation.common.SmoothTabContent
+import com.example.presentation.common.StaffProfileSummaryCard
 import com.example.presentation.common.ThemeModeSelectorCard
 import com.example.presentation.common.WeeklyBirthdayReminderCard
+import com.example.presentation.profile.StaffProfileScreen
+import com.example.presentation.profile.StaffProfileStat
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.CleanBackground
 import com.example.ui.theme.ErrorRed
@@ -147,6 +162,8 @@ fun SuperAdminDashboardScreen(
   memberRepository: MemberRepository,
   fellowshipRepository: FellowshipRepository,
   churchEventRepository: ChurchEventRepository,
+  announcementRepository: AnnouncementRepository,
+  bibleContentRepository: BibleContentRepository,
   languageManager: LanguageManager,
   currentLanguage: String,
   modifier: Modifier = Modifier
@@ -154,10 +171,110 @@ fun SuperAdminDashboardScreen(
   val coroutineScope = rememberCoroutineScope()
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   var selectedTab by remember { mutableIntStateOf(0) }
+  var showNotificationCenter by remember { mutableStateOf(false) }
+  var isViewingProfile by remember { mutableStateOf(false) }
   val actorName = userProfile.displayName.ifBlank { "Super Admin" }
   val churchId = userProfile.churchId.ifBlank { "church_main" }
   val churchConfig by churchAdminRepository.observeChurchConfig(churchId)
     .collectAsState(initial = ChurchConfig(churchId = churchId))
+  val allUsersForStats by churchAdminRepository.observeManagedUsers(churchId).collectAsState(initial = emptyList())
+  val auditLogsForNotif by churchAdminRepository.observeAuditLogs(churchId).collectAsState(initial = emptyList())
+  val pendingAppsForNotif by memberRepository.observePendingApplications(churchId).collectAsState(initial = emptyList())
+  val announcementsForNotif by announcementRepository.observeAnnouncements(churchId).collectAsState(initial = emptyList())
+  val versesForNotif by bibleContentRepository.observeDailyVerses(churchId).collectAsState(initial = emptyList())
+  val verseConfigForNotif by bibleContentRepository.observeDailyVerseConfig(churchId)
+    .collectAsState(initial = DailyVerseConfig(churchId = churchId))
+  val churchCelebrations by memberRepository.celebrationRepository
+    .observeChurchCelebrations(churchId)
+    .collectAsState(initial = emptyList())
+  val weeklyBirthdays = remember(churchCelebrations) {
+    churchCelebrations.filter { it.isWithinNextWeek() }
+  }
+  val todayVerseResolutionForNotif = remember(versesForNotif, verseConfigForNotif) {
+    BibleContentRepository.resolveActiveDailyVerse(versesForNotif, verseConfigForNotif)
+  }
+  val pastorsCount = remember(allUsersForStats) {
+    allUsersForStats.count { it.userRole == UserRole.PASTOR }
+  }
+  val hasAdminAlerts = pendingAppsForNotif.isNotEmpty() || weeklyBirthdays.isNotEmpty()
+
+  if (isViewingProfile) {
+    StaffProfileScreen(
+      userProfile = userProfile,
+      churchConfig = churchConfig,
+      viewModel = viewModel,
+      currentLanguage = currentLanguage,
+      stats = listOf(
+        StaffProfileStat(label = "Accounts", value = allUsersForStats.size.toString()),
+        StaffProfileStat(label = "Pastors", value = pastorsCount.toString()),
+        StaffProfileStat(label = "Audit Logs", value = auditLogsForNotif.size.toString())
+      ),
+      onNavigateBack = { isViewingProfile = false }
+    )
+    return
+  }
+
+  if (showNotificationCenter) {
+    val isTamil = currentLanguage == LanguageManager.LANG_TAMIL
+    val roleAlerts = buildList {
+      if (pendingAppsForNotif.isNotEmpty()) {
+        val applicant = pendingAppsForNotif.first().fullName
+        add(
+          RoleAlertHighlight(
+            id = "admin_pending_apps",
+            title = if (isTamil) "கணக்கு & உறுப்பினர் ஒப்புதல்" else "Pending Account Approvals",
+            subtitle = if (isTamil) "$applicant உள்ளிட்ட விண்ணப்பங்கள் காத்திருக்கின்றன" else "$applicant & others awaiting approval",
+            badge = "${pendingAppsForNotif.size}",
+            actionKey = "accounts",
+            isUrgent = true
+          )
+        )
+      }
+      if (auditLogsForNotif.isNotEmpty()) {
+        val latest = auditLogsForNotif.first()
+        add(
+          RoleAlertHighlight(
+            id = "admin_audit",
+            title = if (isTamil) "சமீபத்திய பாதுகாப்பு தணிக்கை" else "Recent Governance Audit Activity",
+            subtitle = "${latest.action} • ${latest.actorName}",
+            badge = "${auditLogsForNotif.size}",
+            actionKey = "audit",
+            isUrgent = false
+          )
+        )
+      }
+      if (weeklyBirthdays.isNotEmpty()) {
+        val names = weeklyBirthdays.take(3).joinToString(", ") { "${it.memberName} (${it.displayDate})" }
+        add(
+          RoleAlertHighlight(
+            id = "admin_birthdays",
+            title = if (isTamil) "இந்த வார சபை பிறந்தநாள்கள்" else "This Week's Church Birthdays",
+            subtitle = names,
+            badge = "${weeklyBirthdays.size}",
+            actionKey = "overview",
+            isUrgent = false
+          )
+        )
+      }
+    }
+    NotificationCenterDialog(
+      churchId = churchId,
+      userRole = userProfile.userRole,
+      currentLanguage = currentLanguage,
+      todayVerse = todayVerseResolutionForNotif.verse,
+      todayVerseSource = todayVerseResolutionForNotif.source,
+      announcements = announcementsForNotif,
+      roleAlerts = roleAlerts,
+      onAlertAction = { key ->
+        when (key) {
+          "accounts" -> selectedTab = 1
+          "audit" -> selectedTab = 3
+          "overview" -> selectedTab = 0
+        }
+      },
+      onDismiss = { showNotificationCenter = false }
+    )
+  }
 
   BackHandler(enabled = drawerState.isOpen || selectedTab != 0) {
     if (drawerState.isOpen) {
@@ -176,7 +293,8 @@ fun SuperAdminDashboardScreen(
         currentLanguage = currentLanguage,
         viewModel = viewModel,
         onCloseDrawer = { coroutineScope.launch { drawerState.close() } },
-        churchConfig = churchConfig
+        churchConfig = churchConfig,
+        onOpenProfile = { isViewingProfile = true }
       )
     }
   ) {
@@ -224,7 +342,7 @@ fun SuperAdminDashboardScreen(
                   )
                 )
                 Text(
-                  text = "Tenant: ${userProfile.churchId.ifBlank { "church_main" }}",
+                  text = userProfile.displayName.ifBlank { "Super Admin" },
                   maxLines = 1,
                   overflow = TextOverflow.Ellipsis,
                   style = MaterialTheme.typography.labelSmall.copy(
@@ -236,6 +354,44 @@ fun SuperAdminDashboardScreen(
             }
           },
           actions = {
+            IconButton(
+              onClick = { showNotificationCenter = true },
+              modifier = Modifier
+                .size(48.dp)
+                .testTag("admin_notification_center_button")
+            ) {
+              Box(contentAlignment = Alignment.Center) {
+                Icon(
+                  imageVector = if (hasAdminAlerts) Icons.Default.NotificationsActive else Icons.Default.Notifications,
+                  contentDescription = stringResource(id = R.string.admin_exclusive_alerts_title),
+                  tint = ClassicChurchBlue
+                )
+                if (pendingAppsForNotif.isNotEmpty()) {
+                  Box(
+                    modifier = Modifier
+                      .align(Alignment.TopEnd)
+                      .size(9.dp)
+                      .clip(CircleShape)
+                      .background(ErrorRed)
+                  )
+                }
+              }
+            }
+            Box(
+              modifier = Modifier
+                .padding(end = 6.dp)
+                .size(48.dp)
+                .clip(CircleShape)
+                .clickable { isViewingProfile = true }
+                .testTag("admin_profile_avatar_button"),
+              contentAlignment = Alignment.Center
+            ) {
+              MemberAvatar(
+                photoUrl = userProfile.photoUrl,
+                displayName = actorName,
+                size = 34.dp
+              )
+            }
             Surface(
               shape = RoundedCornerShape(20.dp),
               color = SoftBlueContainer,
@@ -355,7 +511,17 @@ fun SuperAdminDashboardScreen(
             3 -> AdminAuditLogsTab(
               churchAdminRepository = churchAdminRepository
             )
-            4 -> AdminSettingsTab(viewModel = viewModel)
+            4 -> AdminSettingsTab(
+              userProfile = userProfile,
+              churchConfig = churchConfig,
+              languageManager = languageManager,
+              currentLanguage = currentLanguage,
+              viewModel = viewModel,
+              onOpenProfile = { isViewingProfile = true },
+              onNavigateToAccounts = { selectedTab = 1 },
+              onNavigateToChurchConfig = { selectedTab = 2 },
+              onNavigateToAuditLogs = { selectedTab = 3 }
+            )
           }
         }
       }
@@ -1597,70 +1763,162 @@ private fun CreatePastorAccountDialog(
 }
 
 @Composable
-private fun AdminSettingsTab(viewModel: AuthViewModel) {
+private fun AdminSettingsTab(
+  userProfile: UserProfile,
+  churchConfig: ChurchConfig,
+  languageManager: LanguageManager,
+  currentLanguage: String,
+  viewModel: AuthViewModel,
+  onOpenProfile: () -> Unit,
+  onNavigateToAccounts: () -> Unit,
+  onNavigateToChurchConfig: () -> Unit,
+  onNavigateToAuditLogs: () -> Unit
+) {
   val context = LocalContext.current
-  val authState by viewModel.uiState.collectAsState()
-  val adminProfile = (authState as? AuthUiState.Authenticated)?.profile
+  val isTamil = currentLanguage == LanguageManager.LANG_TAMIL
+  val churchId = userProfile.churchId.ifBlank { "church_main" }
 
-  Column(
+  LazyColumn(
     modifier = Modifier
       .fillMaxSize()
-      .padding(20.dp),
-    verticalArrangement = Arrangement.spacedBy(16.dp)
+      .testTag("admin_exclusive_settings_tab"),
+    contentPadding = PaddingValues(16.dp),
+    verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
-    Text(
-      text = "Super Admin Controls",
-      style = MaterialTheme.typography.titleLarge.copy(
-        fontWeight = FontWeight.Bold,
-        color = TextDeepNavy
-      )
-    )
-
-    ThemeModeSelectorCard()
-
-    Card(
-      modifier = Modifier.fillMaxWidth(),
-      shape = RoundedCornerShape(18.dp),
-      colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-      border = BorderStroke(1.dp, SoftBlueBorder)
-    ) {
-      Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(
-          text = "Administrator Session & Cloud Security",
-          style = MaterialTheme.typography.titleMedium.copy(
-            fontWeight = FontWeight.Bold,
-            color = TextDeepNavy
-          )
+    item {
+      Text(
+        text = stringResource(id = R.string.admin_exclusive_settings_title),
+        style = MaterialTheme.typography.titleLarge.copy(
+          fontWeight = FontWeight.Bold,
+          color = TextDeepNavy
         )
-        if (adminProfile != null) {
+      )
+    }
+
+    // 1. Super Admin Profile Card -> StaffProfileScreen
+    item {
+      StaffProfileSummaryCard(
+        userProfile = userProfile,
+        churchConfig = churchConfig,
+        currentLanguage = currentLanguage,
+        onOpenProfile = onOpenProfile
+      )
+    }
+
+    // 2. Exclusive Super Admin Notification Controls
+    item {
+      AdminExclusiveNotificationsCard(
+        churchId = churchId,
+        currentLanguage = currentLanguage
+      )
+    }
+
+    // 3. Exclusive Admin Governance Quick Controls
+    item {
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        border = BorderStroke(1.dp, SoftBlueBorder)
+      ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
           Text(
-            text = "Signed in as ${adminProfile.displayName.ifBlank { "Super Admin" }} (${adminProfile.email.ifBlank { adminProfile.phoneNumber }})",
-            style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
+            text = if (isTamil) "நிர்வாக கட்டுப்பாட்டு குறுக்குவழிகள்" else "Super Admin Governance Controls",
+            style = MaterialTheme.typography.titleMedium.copy(
+              fontWeight = FontWeight.Bold,
+              color = TextDeepNavy
+            )
+          )
+          QuickControlActionRow(
+            icon = Icons.Default.ManageAccounts,
+            title = if (isTamil) "போதகர் & உறுப்பினர் கணக்குகள்" else "Manage Pastor & Member Accounts",
+            subtitle = if (isTamil) "போதகர் அழைப்பு, பங்கு மாற்றம் & ஒப்புதல்" else "Create pastor logins, assign roles & approve members",
+            onClick = onNavigateToAccounts,
+            testTag = "admin_settings_quick_accounts"
+          )
+          HorizontalDivider(color = SoftBlueBorder)
+          QuickControlActionRow(
+            icon = Icons.Default.SystemUpdate,
+            title = if (isTamil) "சபை அமைப்பு, UPI & செயலி பதிப்பு" else "Church Profile, UPI & App Updater",
+            subtitle = if (isTamil) "மாதாந்திர சந்தா, UPI QR மற்றும் புதிய APK வெளியீடு" else "Configure dues, UPI QR & publish Android updates",
+            onClick = onNavigateToChurchConfig,
+            testTag = "admin_settings_quick_config"
+          )
+          HorizontalDivider(color = SoftBlueBorder)
+          QuickControlActionRow(
+            icon = Icons.Default.Security,
+            title = if (isTamil) "பாதுகாப்பு தணிக்கை பதிவுகள்" else "Security & Governance Audit Logs",
+            subtitle = if (isTamil) "அனைத்து நிர்வாக மாற்றங்களையும் ஆய்வு செய்க" else "Review immutable record of administrative actions",
+            onClick = onNavigateToAuditLogs,
+            testTag = "admin_settings_quick_audit"
           )
         }
-        Text(
-          text = "• Your session stays signed in automatically until you tap Sign Out.\n" +
-            "• Only Super Admin can create Pastor accounts, assign Church roles, and update church dues.",
-          style = MaterialTheme.typography.bodySmall.copy(color = TextSlate, lineHeight = 20.sp)
-        )
       }
     }
 
-    Spacer(modifier = Modifier.weight(1f))
+    // 4. Theme & Language Controls
+    item {
+      ThemeModeSelectorCard()
+    }
 
-    OutlinedButton(
-      onClick = { viewModel.signOut(context) },
-      modifier = Modifier
-        .fillMaxWidth()
-        .heightIn(min = 48.dp),
-      shape = RoundedCornerShape(12.dp),
-      border = BorderStroke(1.5.dp, ErrorRed),
-      colors = ButtonDefaults.outlinedButtonColors(
-        containerColor = SurfaceWhite,
-        contentColor = ErrorRed
+    item {
+      InlineLanguagePreferenceCard(
+        languageManager = languageManager,
+        currentLanguage = currentLanguage
       )
-    ) {
-      Text("Sign Out", color = ErrorRed, fontWeight = FontWeight.Bold)
+    }
+
+    // 5. Session & Cloud Security Summary
+    item {
+      Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+        border = BorderStroke(1.dp, SoftBlueBorder)
+      ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+          Text(
+            text = "Administrator Session & Cloud Security",
+            style = MaterialTheme.typography.titleMedium.copy(
+              fontWeight = FontWeight.Bold,
+              color = TextDeepNavy
+            )
+          )
+          Text(
+            text = "Signed in as ${userProfile.displayName.ifBlank { "Super Admin" }} (${userProfile.email.ifBlank { userProfile.phoneNumber }}) • App v${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
+          )
+          Text(
+            text = "• Only Super Admin can create Pastor accounts, assign Church roles, and publish app updates.\n" +
+              "• All profile edits and role changes sync securely with Cloud Firestore.",
+            style = MaterialTheme.typography.bodySmall.copy(color = TextSlate, lineHeight = 20.sp)
+          )
+        }
+      }
+    }
+
+    // 6. Sign Out
+    item {
+      OutlinedButton(
+        onClick = { viewModel.signOut(context) },
+        modifier = Modifier
+          .fillMaxWidth()
+          .heightIn(min = 48.dp)
+          .testTag("admin_settings_sign_out"),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.5.dp, ErrorRed),
+        colors = ButtonDefaults.outlinedButtonColors(
+          containerColor = SurfaceWhite,
+          contentColor = ErrorRed
+        )
+      ) {
+        Text(
+          text = stringResource(id = R.string.sign_out),
+          color = ErrorRed,
+          fontWeight = FontWeight.Bold
+        )
+      }
+      Spacer(modifier = Modifier.height(12.dp))
     }
   }
 }

@@ -197,7 +197,11 @@ fun AppNavigation(
                 announcementRepository = announcementRepository,
                 financeRepository = financeRepository,
                 bibleContentRepository = bibleContentRepository,
-                celebrationRepository = memberRepository.celebrationRepository
+                celebrationRepository = memberRepository.celebrationRepository,
+                pastoralCareRepository = pastoralCareRepository,
+                prayerRepository = prayerRepository,
+                memberRepository = memberRepository,
+                churchAdminRepository = churchAdminRepository
               )
               AppUpdateChecker(
                 churchAdminRepository = churchAdminRepository,
@@ -248,6 +252,8 @@ fun AppNavigation(
                     memberRepository = memberRepository,
                     fellowshipRepository = fellowshipRepository,
                     churchEventRepository = churchEventRepository,
+                    announcementRepository = announcementRepository,
+                    bibleContentRepository = bibleContentRepository,
                     languageManager = languageManager,
                     currentLanguage = currentLanguage
                   )

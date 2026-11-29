@@ -79,7 +79,9 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.localization.LanguageManager
 import com.example.core.model.DailyVerseConfig
+import com.example.core.model.PastoralCareStatus
 import com.example.core.model.PastoralCareType
+import com.example.core.model.PrayerStatus
 import com.example.core.model.UserProfile
 import com.example.core.model.ChurchConfig
 import com.example.core.model.UserRole
@@ -98,12 +100,16 @@ import com.example.presentation.auth.AuthViewModel
 import com.example.presentation.common.AnimatedEntranceItem
 import com.example.presentation.common.ChurchPageHeroBanner
 import com.example.presentation.common.ChurchSettingsDrawerContent
+import com.example.presentation.common.MemberAvatar
 import com.example.presentation.common.NotificationCenterDialog
+import com.example.presentation.common.RoleAlertHighlight
 import com.example.presentation.common.SmoothTabContent
 import com.example.presentation.common.WeeklyBirthdayReminderCard
 import com.example.presentation.finance.PastorFinanceScreen
 import com.example.presentation.member.PastorMembersScreen
 import com.example.presentation.ministry.PastorMinistryScreen
+import com.example.presentation.profile.StaffProfileScreen
+import com.example.presentation.profile.StaffProfileStat
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.CleanBackground
 import com.example.ui.theme.ErrorRed
@@ -141,6 +147,7 @@ fun PastorDashboardScreen(
   var selectedTab by remember { mutableIntStateOf(0) }
   var initialMinistryTab by remember { mutableIntStateOf(0) }
   var showNotificationCenter by remember { mutableStateOf(false) }
+  var isViewingProfile by remember { mutableStateOf(false) }
   val churchId = userProfile.churchId.ifBlank { "church_main" }
   val churchConfig by churchAdminRepository.observeChurchConfig(churchId)
     .collectAsState(initial = ChurchConfig(churchId = churchId))
@@ -148,7 +155,10 @@ fun PastorDashboardScreen(
   val versesForNotif by bibleContentRepository.observeDailyVerses(churchId).collectAsState(initial = emptyList())
   val verseConfigForNotif by bibleContentRepository.observeDailyVerseConfig(churchId)
     .collectAsState(initial = DailyVerseConfig(churchId = churchId))
-  val todayAlertsForNotif by pastoralCareRepository.observeTodayAlerts().collectAsState(initial = emptyList())
+  val todayAlertsForNotif by pastoralCareRepository.observeTodayAlerts(churchId).collectAsState(initial = emptyList())
+  val prayersForNotif by prayerRepository.observeAllPrayerRequests(churchId).collectAsState(initial = emptyList())
+  val membersForStats by memberRepository.observeAllMembers(churchId).collectAsState(initial = emptyList())
+  val pendingAppsForNotif by memberRepository.observePendingApplications(churchId).collectAsState(initial = emptyList())
   val churchCelebrations by memberRepository.celebrationRepository
     .observeChurchCelebrations(churchId)
     .collectAsState(initial = emptyList())
@@ -158,15 +168,84 @@ fun PastorDashboardScreen(
   val todayVerseResolutionForNotif = remember(versesForNotif, verseConfigForNotif) {
     BibleContentRepository.resolveActiveDailyVerse(versesForNotif, verseConfigForNotif)
   }
+  val pendingCareAlerts = remember(todayAlertsForNotif) {
+    todayAlertsForNotif.filter { it.status == PastoralCareStatus.PENDING }
+  }
+  val openPrayers = remember(prayersForNotif) {
+    prayersForNotif.filter { it.status != PrayerStatus.PRAYED_FOR }
+  }
+  val hasUrgentPastorAlerts = pendingCareAlerts.isNotEmpty() || pendingAppsForNotif.isNotEmpty() || openPrayers.isNotEmpty()
+
+  if (isViewingProfile) {
+    StaffProfileScreen(
+      userProfile = userProfile,
+      churchConfig = churchConfig,
+      viewModel = viewModel,
+      currentLanguage = currentLanguage,
+      stats = listOf(
+        StaffProfileStat(label = "Members", value = membersForStats.size.toString()),
+        StaffProfileStat(label = "Open Prayers", value = openPrayers.size.toString()),
+        StaffProfileStat(label = "Care Today", value = pendingCareAlerts.size.toString())
+      ),
+      onNavigateBack = { isViewingProfile = false }
+    )
+    return
+  }
 
   if (showNotificationCenter) {
-    val notes = buildList {
+    val isTamil = currentLanguage == LanguageManager.LANG_TAMIL
+    val roleAlerts = buildList {
+      if (pendingCareAlerts.isNotEmpty()) {
+        val sampleNames = pendingCareAlerts.take(2).joinToString(", ") { it.memberName }
+        add(
+          RoleAlertHighlight(
+            id = "pastor_care",
+            title = if (isTamil) "போதகர் பராமரிப்பு எச்சரிக்கைகள்" else "Today's Pastoral Care Alerts",
+            subtitle = if (isTamil) "$sampleNames • மருத்துவமனை & இல்ல சந்திப்புகள்" else "$sampleNames • Hospital, home visits & care",
+            badge = "${pendingCareAlerts.size}",
+            actionKey = "care_alerts",
+            isUrgent = true
+          )
+        )
+      }
+      if (openPrayers.isNotEmpty()) {
+        val latest = openPrayers.first().requesterName
+        add(
+          RoleAlertHighlight(
+            id = "pastor_prayers",
+            title = if (isTamil) "பதிலளிக்க வேண்டிய ஜெப விண்ணப்பங்கள்" else "Open Believer Prayer Requests",
+            subtitle = if (isTamil) "சமீபத்தியது: $latest • ஜெபித்து பதிலளிக்க தட்டவும்" else "Latest from $latest • Tap to pray & respond",
+            badge = "${openPrayers.size}",
+            actionKey = "prayers",
+            isUrgent = true
+          )
+        )
+      }
+      if (pendingAppsForNotif.isNotEmpty()) {
+        val applicant = pendingAppsForNotif.first().fullName
+        add(
+          RoleAlertHighlight(
+            id = "pastor_approvals",
+            title = if (isTamil) "நிலுவையில் உள்ள உறுப்பினர் விண்ணப்பங்கள்" else "Pending Member Approvals",
+            subtitle = if (isTamil) "$applicant உள்ளிட்ட விண்ணப்பங்களை பரிசீலிக்கவும்" else "$applicant & others awaiting pastoral review",
+            badge = "${pendingAppsForNotif.size}",
+            actionKey = "members",
+            isUrgent = false
+          )
+        )
+      }
       if (weeklyBirthdays.isNotEmpty()) {
         val names = weeklyBirthdays.take(3).joinToString(", ") { "${it.memberName} (${it.displayDate})" }
-        add("🎂 ${weeklyBirthdays.size} Church Birthday(s) in the next 7 days: $names")
-      }
-      if (todayAlertsForNotif.isNotEmpty()) {
-        add("${todayAlertsForNotif.size} Pastoral Care follow-up alert(s) scheduled for today.")
+        add(
+          RoleAlertHighlight(
+            id = "pastor_birthdays",
+            title = if (isTamil) "இந்த வார சபை பிறந்தநாள்கள்" else "This Week's Church Birthdays",
+            subtitle = names,
+            badge = "${weeklyBirthdays.size}",
+            actionKey = "care_alerts",
+            isUrgent = false
+          )
+        )
       }
     }
     NotificationCenterDialog(
@@ -176,7 +255,20 @@ fun PastorDashboardScreen(
       todayVerse = todayVerseResolutionForNotif.verse,
       todayVerseSource = todayVerseResolutionForNotif.source,
       announcements = announcementsForNotif,
-      highlightNote = notes.joinToString("\n").ifBlank { null },
+      roleAlerts = roleAlerts,
+      onAlertAction = { actionKey ->
+        when (actionKey) {
+          "care_alerts" -> {
+            initialMinistryTab = 1
+            selectedTab = 4
+          }
+          "prayers" -> {
+            initialMinistryTab = 0
+            selectedTab = 4
+          }
+          "members" -> selectedTab = 1
+        }
+      },
       onDismiss = { showNotificationCenter = false }
     )
   }
@@ -198,7 +290,8 @@ fun PastorDashboardScreen(
         currentLanguage = currentLanguage,
         viewModel = viewModel,
         onCloseDrawer = { coroutineScope.launch { drawerState.close() } },
-        churchConfig = churchConfig
+        churchConfig = churchConfig,
+        onOpenProfile = { isViewingProfile = true }
       )
     }
   ) {
@@ -264,10 +357,36 @@ fun PastorDashboardScreen(
               .size(48.dp)
               .testTag("pastor_notification_center_button")
           ) {
-            Icon(
-              imageVector = Icons.Default.Notifications,
-              contentDescription = stringResource(id = R.string.notification_center_title),
-              tint = ClassicChurchBlue
+            Box(contentAlignment = Alignment.Center) {
+              Icon(
+                imageVector = if (hasUrgentPastorAlerts) Icons.Default.NotificationsActive else Icons.Default.Notifications,
+                contentDescription = stringResource(id = R.string.pastor_exclusive_alerts_title),
+                tint = ClassicChurchBlue
+              )
+              if (hasUrgentPastorAlerts) {
+                Box(
+                  modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(9.dp)
+                    .clip(CircleShape)
+                    .background(ErrorRed)
+                )
+              }
+            }
+          }
+          Box(
+            modifier = Modifier
+              .padding(end = 6.dp)
+              .size(48.dp)
+              .clip(CircleShape)
+              .clickable { isViewingProfile = true }
+              .testTag("pastor_profile_avatar_button"),
+            contentAlignment = Alignment.Center
+          ) {
+            MemberAvatar(
+              photoUrl = userProfile.photoUrl,
+              displayName = userProfile.displayName.ifBlank { "Pastor" },
+              size = 34.dp
             )
           }
           // Quick Language Switcher Badge / Button
@@ -421,6 +540,11 @@ fun PastorDashboardScreen(
             churchId = churchId,
             currentLanguage = currentLanguage,
             viewModel = viewModel,
+            userProfile = userProfile,
+            churchConfig = churchConfig,
+            languageManager = languageManager,
+            onOpenProfile = { isViewingProfile = true },
+            onNavigateToMembers = { selectedTab = 1 },
             initialTab = initialMinistryTab,
             pastorName = userProfile.displayName.ifBlank { "Senior Pastor" }
           )

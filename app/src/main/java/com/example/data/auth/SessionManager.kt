@@ -26,6 +26,13 @@ class SessionManager(context: Context) {
       .putString(KEY_FAMILY_ID, profile.familyId)
       .putString(KEY_PHOTO_URL, profile.photoUrl)
       .putBoolean(KEY_PROFILE_COMPLETED, profile.profileCompleted)
+      .putString(KEY_DESIGNATION, profile.designation)
+      .putString(KEY_BIO, profile.bio)
+      .putString(KEY_DOB, profile.dateOfBirth)
+      .putString(KEY_OFFICE_HOURS, profile.officeHours)
+      .putString(KEY_ADDRESS, profile.address)
+      .putString(KEY_MINISTRY_FOCUS, profile.ministryFocus)
+      .putString(KEY_SERVING_SINCE, profile.servingSince)
       .apply()
   }
 
@@ -46,7 +53,14 @@ class SessionManager(context: Context) {
       membershipId = prefs.getString(KEY_MEMBERSHIP_ID, "") ?: "",
       familyId = prefs.getString(KEY_FAMILY_ID, "") ?: "",
       photoUrl = prefs.getString(KEY_PHOTO_URL, "") ?: "",
-      profileCompleted = prefs.getBoolean(KEY_PROFILE_COMPLETED, false)
+      profileCompleted = prefs.getBoolean(KEY_PROFILE_COMPLETED, false),
+      designation = prefs.getString(KEY_DESIGNATION, "") ?: "",
+      bio = prefs.getString(KEY_BIO, "") ?: "",
+      dateOfBirth = prefs.getString(KEY_DOB, "") ?: "",
+      officeHours = prefs.getString(KEY_OFFICE_HOURS, "") ?: "",
+      address = prefs.getString(KEY_ADDRESS, "") ?: "",
+      ministryFocus = prefs.getString(KEY_MINISTRY_FOCUS, "") ?: "",
+      servingSince = prefs.getString(KEY_SERVING_SINCE, "") ?: ""
     )
   }
 
@@ -68,5 +82,12 @@ class SessionManager(context: Context) {
     private const val KEY_FAMILY_ID = "family_id"
     private const val KEY_PHOTO_URL = "photo_url"
     private const val KEY_PROFILE_COMPLETED = "profile_completed"
+    private const val KEY_DESIGNATION = "designation"
+    private const val KEY_BIO = "bio"
+    private const val KEY_DOB = "date_of_birth"
+    private const val KEY_OFFICE_HOURS = "office_hours"
+    private const val KEY_ADDRESS = "address"
+    private const val KEY_MINISTRY_FOCUS = "ministry_focus"
+    private const val KEY_SERVING_SINCE = "serving_since"
   }
 }

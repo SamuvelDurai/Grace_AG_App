@@ -363,7 +363,8 @@ fun BelieverDashboardScreen(
         onCloseDrawer = {
           coroutineScope.launch { drawerState.close() }
         },
-        churchConfig = churchConfig
+        churchConfig = churchConfig,
+        onOpenProfile = { isEditingProfile = true }
       )
     }
   ) {

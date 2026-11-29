@@ -184,4 +184,19 @@
     <string name="theme_system">இயல்பு</string>
     <string name="theme_light">வெளிச்சம்</string>
     <string name="theme_dark">இருள்</string>
+
+    <!-- Staff Profile & Role-Exclusive Notifications / Settings -->
+    <string name="notif_channel_pastoral_care_name">போதகர் பராமரிப்பு &amp; ஜெப எச்சரிக்கைகள்</string>
+    <string name="notif_channel_pastoral_care_desc">போதகர்களுக்கான பிரத்யேக எச்சரிக்கைகள்: மருத்துவமனை, இல்ல ஆசீர்வாதம் &amp; ஜெபங்கள்</string>
+    <string name="notif_channel_admin_gov_name">நிர்வாக பாதுகாப்பு &amp; கட்டுப்பாடு</string>
+    <string name="notif_channel_admin_gov_desc">சூப்பர் அட்மினுக்கான பிரத்யேக எச்சரிக்கைகள்: பங்கு மாற்றங்கள் &amp; கணக்கு ஒப்புதல்கள்</string>
+    <string name="my_profile_details">எனது சுயவிவரம் &amp; விவரங்கள்</string>
+    <string name="pastor_profile_title">போதகர் சுயவிவரம் &amp; ஊழிய விவரங்கள்</string>
+    <string name="admin_profile_title">சூப்பர் அட்மின் சுயவிவரம் &amp; விவரங்கள்</string>
+    <string name="pastor_exclusive_alerts_title">போதகர் பிரத்யேக எச்சரிக்கைகள்</string>
+    <string name="pastor_exclusive_alerts_subtitle">பராமரிப்பு சந்திப்புகள், ஜெபங்கள், உறுப்பினர் ஒப்புதல் &amp; வார பிறந்தநாள்</string>
+    <string name="admin_exclusive_alerts_title">நிர்வாக பிரத்யேக எச்சரிக்கைகள்</string>
+    <string name="admin_exclusive_alerts_subtitle">பாதுகாப்பு தணிக்கை, கணக்கு ஒப்புதல்கள் &amp; சபை அமைப்புகள்</string>
+    <string name="pastor_exclusive_settings_title">போதகர் பிரத்யேக அமைப்புகள்</string>
+    <string name="admin_exclusive_settings_title">சூப்பர் அட்மின் பிரத்யேக அமைப்புகள்</string>
 </resources>

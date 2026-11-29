@@ -15,10 +15,19 @@ class ChurchMessagingService : FirebaseMessagingService() {
     val data = message.data
     val type = data["type"].orEmpty().lowercase()
 
-    if (type == "daily_verse" && !NotificationHelper.isDailyVerseEnabled(applicationContext)) {
-      return
+    val isAllowed = when (type) {
+      "daily_verse" -> NotificationHelper.isDailyVerseEnabled(applicationContext)
+      "pastoral_care" -> NotificationHelper.isPastorCareAlertsEnabled(applicationContext)
+      "prayer_request" -> NotificationHelper.isPastorPrayerAlertsEnabled(applicationContext)
+      "membership_approval" -> NotificationHelper.isPastorApprovalAlertsEnabled(applicationContext) ||
+        NotificationHelper.isAdminApprovalAlertsEnabled(applicationContext)
+      "admin_security" -> NotificationHelper.isAdminSecurityAlertsEnabled(applicationContext)
+      "admin_approval" -> NotificationHelper.isAdminApprovalAlertsEnabled(applicationContext)
+      "admin_update" -> NotificationHelper.isAdminUpdateRemindersEnabled(applicationContext)
+      "weekly_birthdays" -> NotificationHelper.isPastorWeeklyBirthdaysEnabled(applicationContext)
+      else -> NotificationHelper.isNoticesEnabled(applicationContext)
     }
-    if (type != "daily_verse" && !NotificationHelper.isNoticesEnabled(applicationContext)) {
+    if (!isAllowed) {
       return
     }
 
@@ -32,6 +41,9 @@ class ChurchMessagingService : FirebaseMessagingService() {
     val channelId = when (type) {
       "daily_verse" -> NotificationHelper.CHANNEL_DAILY_VERSE
       "account", "receipt" -> NotificationHelper.CHANNEL_ACCOUNT
+      "birthday", "weekly_birthdays" -> NotificationHelper.CHANNEL_BIRTHDAYS
+      "pastoral_care", "prayer_request", "membership_approval" -> NotificationHelper.CHANNEL_PASTORAL_CARE
+      "admin_security", "admin_approval", "admin_update" -> NotificationHelper.CHANNEL_ADMIN_GOVERNANCE
       else -> NotificationHelper.CHANNEL_NOTICES
     }
 

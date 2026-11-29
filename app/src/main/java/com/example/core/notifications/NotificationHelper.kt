@@ -34,6 +34,17 @@ object NotificationHelper {
   const val PREF_NOTIF_PROMPTED = "pref_notif_prompted"
   const val PREF_FCM_TOKEN = "pref_fcm_token"
 
+  // Exclusive Pastor Notification Preferences
+  const val PREF_PASTOR_CARE_ALERTS = "pref_pastor_care_alerts"
+  const val PREF_PASTOR_PRAYER_ALERTS = "pref_pastor_prayer_alerts"
+  const val PREF_PASTOR_APPROVAL_ALERTS = "pref_pastor_approval_alerts"
+  const val PREF_PASTOR_WEEKLY_BIRTHDAYS = "pref_pastor_weekly_birthdays"
+
+  // Exclusive Super Admin Notification Preferences
+  const val PREF_ADMIN_SECURITY_ALERTS = "pref_admin_security_alerts"
+  const val PREF_ADMIN_APPROVAL_ALERTS = "pref_admin_approval_alerts"
+  const val PREF_ADMIN_UPDATE_REMINDERS = "pref_admin_update_reminders"
+
   private const val PREF_NOTIFIED_KEYS = "pref_notified_keys"
   private const val PREF_CACHED_AUTO_ENABLED = "pref_cached_auto_verse_enabled"
   private const val PREF_CACHED_VERSES_JSON = "pref_cached_verses_json"
@@ -42,6 +53,8 @@ object NotificationHelper {
   const val CHANNEL_DAILY_VERSE = "grace_ag_daily_verse"
   const val CHANNEL_ACCOUNT = "grace_ag_account"
   const val CHANNEL_BIRTHDAYS = "grace_ag_birthdays"
+  const val CHANNEL_PASTORAL_CARE = "grace_ag_pastoral_care"
+  const val CHANNEL_ADMIN_GOVERNANCE = "grace_ag_admin_governance"
 
   fun isDailyVerseEnabled(context: Context): Boolean {
     val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -51,6 +64,46 @@ object NotificationHelper {
   fun isNoticesEnabled(context: Context): Boolean {
     val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     return prefs.getBoolean(PREF_NOTICES_ALERTS, true)
+  }
+
+  fun isPastorCareAlertsEnabled(context: Context): Boolean {
+    val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getBoolean(PREF_PASTOR_CARE_ALERTS, true)
+  }
+
+  fun isPastorPrayerAlertsEnabled(context: Context): Boolean {
+    val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getBoolean(PREF_PASTOR_PRAYER_ALERTS, true)
+  }
+
+  fun isPastorApprovalAlertsEnabled(context: Context): Boolean {
+    val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getBoolean(PREF_PASTOR_APPROVAL_ALERTS, true)
+  }
+
+  fun isPastorWeeklyBirthdaysEnabled(context: Context): Boolean {
+    val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getBoolean(PREF_PASTOR_WEEKLY_BIRTHDAYS, true)
+  }
+
+  fun isAdminSecurityAlertsEnabled(context: Context): Boolean {
+    val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getBoolean(PREF_ADMIN_SECURITY_ALERTS, true)
+  }
+
+  fun isAdminApprovalAlertsEnabled(context: Context): Boolean {
+    val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getBoolean(PREF_ADMIN_APPROVAL_ALERTS, true)
+  }
+
+  fun isAdminUpdateRemindersEnabled(context: Context): Boolean {
+    val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    return prefs.getBoolean(PREF_ADMIN_UPDATE_REMINDERS, true)
+  }
+
+  fun setPreference(context: Context, key: String, enabled: Boolean) {
+    val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    prefs.edit().putBoolean(key, enabled).apply()
   }
 
   fun hasNotificationPermission(context: Context): Boolean {
@@ -99,7 +152,32 @@ object NotificationHelper {
       description = context.getString(R.string.notif_channel_birthdays_desc)
     }
 
-    manager.createNotificationChannels(listOf(noticesChannel, verseChannel, accountChannel, birthdaysChannel))
+    val pastoralCareChannel = NotificationChannel(
+      CHANNEL_PASTORAL_CARE,
+      context.getString(R.string.notif_channel_pastoral_care_name),
+      NotificationManager.IMPORTANCE_HIGH
+    ).apply {
+      description = context.getString(R.string.notif_channel_pastoral_care_desc)
+    }
+
+    val adminGovernanceChannel = NotificationChannel(
+      CHANNEL_ADMIN_GOVERNANCE,
+      context.getString(R.string.notif_channel_admin_gov_name),
+      NotificationManager.IMPORTANCE_HIGH
+    ).apply {
+      description = context.getString(R.string.notif_channel_admin_gov_desc)
+    }
+
+    manager.createNotificationChannels(
+      listOf(
+        noticesChannel,
+        verseChannel,
+        accountChannel,
+        birthdaysChannel,
+        pastoralCareChannel,
+        adminGovernanceChannel
+      )
+    )
   }
 
   fun showNotification(
@@ -256,6 +334,54 @@ object NotificationHelper {
     )
   }
 
+  data class TopicSubscriptionPlan(
+    val subscribe: Set<String>,
+    val unsubscribe: Set<String>
+  )
+
+  fun resolveTopicSubscriptions(
+    churchId: String,
+    role: UserRole,
+    noticesEnabled: Boolean,
+    dailyVerseEnabled: Boolean,
+    pastorCareEnabled: Boolean = true,
+    pastorPrayersEnabled: Boolean = true,
+    pastorApprovalsEnabled: Boolean = true,
+    pastorWeeklyBirthdaysEnabled: Boolean = true,
+    adminSecurityEnabled: Boolean = true,
+    adminApprovalsEnabled: Boolean = true
+  ): TopicSubscriptionPlan {
+    val cleanChurchId = churchId.ifBlank { "church_main" }
+    val subscribe = mutableSetOf<String>()
+    val unsubscribe = mutableSetOf<String>()
+
+    fun assign(topic: String, enabled: Boolean) {
+      if (enabled) subscribe.add(topic) else unsubscribe.add(topic)
+    }
+
+    assign("${cleanChurchId}_notices", noticesEnabled)
+    assign("${cleanChurchId}_birthdays", noticesEnabled)
+    assign("${cleanChurchId}_daily_verse", dailyVerseEnabled)
+
+    val isPastor = role == UserRole.PASTOR
+    val isAdmin = role == UserRole.SUPER_ADMIN
+    val isStaff = isPastor || isAdmin
+
+    assign("${cleanChurchId}_pastors", isStaff)
+    assign("${cleanChurchId}_weekly_birthdays", isStaff && pastorWeeklyBirthdaysEnabled)
+
+    // Pastor-exclusive topics
+    assign("${cleanChurchId}_pastor_care", isPastor && pastorCareEnabled)
+    assign("${cleanChurchId}_pastor_prayers", isPastor && pastorPrayersEnabled)
+    assign("${cleanChurchId}_pastor_approvals", isPastor && pastorApprovalsEnabled)
+
+    // Super Admin-exclusive topics
+    assign("${cleanChurchId}_admin_security", isAdmin && adminSecurityEnabled)
+    assign("${cleanChurchId}_admin_approvals", isAdmin && adminApprovalsEnabled)
+
+    return TopicSubscriptionPlan(subscribe = subscribe, unsubscribe = unsubscribe)
+  }
+
   fun syncFcmSubscriptions(
     context: Context,
     churchId: String,
@@ -264,33 +390,22 @@ object NotificationHelper {
     dailyVerseEnabled: Boolean = isDailyVerseEnabled(context),
     firestore: FirebaseFirestore? = null
   ) {
-    val cleanChurchId = churchId.ifBlank { "church_main" }
+    val plan = resolveTopicSubscriptions(
+      churchId = churchId,
+      role = role,
+      noticesEnabled = noticesEnabled,
+      dailyVerseEnabled = dailyVerseEnabled,
+      pastorCareEnabled = isPastorCareAlertsEnabled(context),
+      pastorPrayersEnabled = isPastorPrayerAlertsEnabled(context),
+      pastorApprovalsEnabled = isPastorApprovalAlertsEnabled(context),
+      pastorWeeklyBirthdaysEnabled = isPastorWeeklyBirthdaysEnabled(context),
+      adminSecurityEnabled = isAdminSecurityAlertsEnabled(context),
+      adminApprovalsEnabled = isAdminApprovalAlertsEnabled(context)
+    )
     runCatching {
       val messaging = FirebaseMessaging.getInstance()
-      val noticesTopic = "${cleanChurchId}_notices"
-      val verseTopic = "${cleanChurchId}_daily_verse"
-      val pastorsTopic = "${cleanChurchId}_pastors"
-      val birthdaysTopic = "${cleanChurchId}_birthdays"
-
-      if (noticesEnabled) {
-        messaging.subscribeToTopic(noticesTopic)
-        messaging.subscribeToTopic(birthdaysTopic)
-      } else {
-        messaging.unsubscribeFromTopic(noticesTopic)
-        messaging.unsubscribeFromTopic(birthdaysTopic)
-      }
-
-      if (dailyVerseEnabled) {
-        messaging.subscribeToTopic(verseTopic)
-      } else {
-        messaging.unsubscribeFromTopic(verseTopic)
-      }
-
-      if (role == UserRole.PASTOR || role == UserRole.SUPER_ADMIN) {
-        messaging.subscribeToTopic(pastorsTopic)
-      } else {
-        messaging.unsubscribeFromTopic(pastorsTopic)
-      }
+      plan.subscribe.forEach { messaging.subscribeToTopic(it) }
+      plan.unsubscribe.forEach { messaging.unsubscribeFromTopic(it) }
 
       messaging.token.addOnSuccessListener { token ->
         if (!token.isNullOrBlank()) {

@@ -21,9 +21,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.VolunteerActivism
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,6 +83,8 @@ fun NotificationCenterDialog(
   todayVerseSource: DailyVerseSource,
   announcements: List<Announcement>,
   highlightNote: String? = null,
+  roleAlerts: List<RoleAlertHighlight> = emptyList(),
+  onAlertAction: ((String) -> Unit)? = null,
   onDismiss: () -> Unit
 ) {
   val context = LocalContext.current
@@ -90,6 +98,24 @@ fun NotificationCenterDialog(
   }
   var noticesEnabled by remember {
     mutableStateOf(prefs.getBoolean(NotificationHelper.PREF_NOTICES_ALERTS, true))
+  }
+  var pastorCareEnabled by remember {
+    mutableStateOf(NotificationHelper.isPastorCareAlertsEnabled(context))
+  }
+  var pastorPrayersEnabled by remember {
+    mutableStateOf(NotificationHelper.isPastorPrayerAlertsEnabled(context))
+  }
+  var pastorApprovalsEnabled by remember {
+    mutableStateOf(NotificationHelper.isPastorApprovalAlertsEnabled(context))
+  }
+  var weeklyBirthdaysEnabled by remember {
+    mutableStateOf(NotificationHelper.isPastorWeeklyBirthdaysEnabled(context))
+  }
+  var adminSecurityEnabled by remember {
+    mutableStateOf(NotificationHelper.isAdminSecurityAlertsEnabled(context))
+  }
+  var adminApprovalsEnabled by remember {
+    mutableStateOf(NotificationHelper.isAdminApprovalAlertsEnabled(context))
   }
   var hasPermission by remember {
     mutableStateOf(NotificationHelper.hasNotificationPermission(context))
@@ -114,6 +140,22 @@ fun NotificationCenterDialog(
     }
   }
 
+  fun updateExclusivePref(key: String, enabled: Boolean) {
+    NotificationHelper.setPreference(context, key, enabled)
+    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      !NotificationHelper.hasNotificationPermission(context)
+    ) {
+      notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    NotificationHelper.syncFcmSubscriptions(
+      context = context,
+      churchId = churchId,
+      role = userRole,
+      noticesEnabled = noticesEnabled,
+      dailyVerseEnabled = verseReminderEnabled
+    )
+  }
+
   val sourceBadgeText = when (todayVerseSource) {
     DailyVerseSource.PASTOR_PINNED_TODAY -> stringResource(id = R.string.verse_badge_pinned)
     DailyVerseSource.AUTO_DAILY -> stringResource(id = R.string.verse_badge_auto)
@@ -130,7 +172,11 @@ fun NotificationCenterDialog(
           color = SoftBlueContainer
         ) {
           Icon(
-            imageVector = Icons.Default.NotificationsActive,
+            imageVector = if (userRole == UserRole.SUPER_ADMIN) {
+              Icons.Default.AdminPanelSettings
+            } else {
+              Icons.Default.NotificationsActive
+            },
             contentDescription = null,
             tint = ClassicChurchBlue,
             modifier = Modifier
@@ -141,14 +187,22 @@ fun NotificationCenterDialog(
         Spacer(modifier = Modifier.width(10.dp))
         Column {
           Text(
-            text = stringResource(id = R.string.notification_center_title),
+            text = when (userRole) {
+              UserRole.PASTOR -> stringResource(id = R.string.pastor_exclusive_alerts_title)
+              UserRole.SUPER_ADMIN -> stringResource(id = R.string.admin_exclusive_alerts_title)
+              UserRole.BELIEVER -> stringResource(id = R.string.notification_center_title)
+            },
             style = MaterialTheme.typography.titleMedium.copy(
               fontWeight = FontWeight.Bold,
               color = TextDeepNavy
             )
           )
           Text(
-            text = stringResource(id = R.string.notification_center_subtitle),
+            text = when (userRole) {
+              UserRole.PASTOR -> stringResource(id = R.string.pastor_exclusive_alerts_subtitle)
+              UserRole.SUPER_ADMIN -> stringResource(id = R.string.admin_exclusive_alerts_subtitle)
+              UserRole.BELIEVER -> stringResource(id = R.string.notification_center_subtitle)
+            },
             style = MaterialTheme.typography.labelSmall.copy(color = TextSlate)
           )
         }
@@ -161,6 +215,33 @@ fun NotificationCenterDialog(
           .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
       ) {
+        // Exclusive Pastor / Admin Actionable Alerts Feed
+        if ((userRole == UserRole.PASTOR || userRole == UserRole.SUPER_ADMIN) && roleAlerts.isNotEmpty()) {
+          Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+              text = if (userRole == UserRole.PASTOR) {
+                if (isTamil) "போதகர் உடனடி எச்சரிக்கைகள்" else "Priority Pastoral Care & Ministry Alerts"
+              } else {
+                if (isTamil) "நிர்வாக உடனடி எச்சரிக்கைகள்" else "Priority Admin Governance Alerts"
+              },
+              style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = FontWeight.Bold,
+                color = ClassicChurchBlue
+              )
+            )
+            roleAlerts.forEach { alert ->
+              RoleAlertHighlightItem(
+                alert = alert,
+                onClick = {
+                  onDismiss()
+                  onAlertAction?.invoke(alert.actionKey)
+                }
+              )
+            }
+          }
+          HorizontalDivider(color = SoftBlueBorder)
+        }
+
         // Today's Daily Verse Preview
         Surface(
           shape = RoundedCornerShape(14.dp),
@@ -304,7 +385,105 @@ fun NotificationCenterDialog(
 
         HorizontalDivider(color = SoftBlueBorder)
 
-        // Alert Preferences
+        // Role-Exclusive Notification Controls inside Dialog
+        if (userRole == UserRole.PASTOR) {
+          Text(
+            text = if (isTamil) "போதகர் பிரத்யேக அறிவிப்பு கட்டுப்பாடுகள்" else "Exclusive Pastor Alert Controls",
+            style = MaterialTheme.typography.labelMedium.copy(
+              fontWeight = FontWeight.Bold,
+              color = ClassicChurchBlue
+            )
+          )
+          RoleNotifToggleRow(
+            icon = Icons.Default.Favorite,
+            title = if (isTamil) "போதகர் பராமரிப்பு எச்சரிக்கைகள்" else "Pastoral Care Alerts",
+            subtitle = if (isTamil) "மருத்துவமனை, இல்ல ஆசீர்வாதம் & சந்திப்புகள்" else "Hospital visits, home blessings & care follow-ups",
+            checked = pastorCareEnabled,
+            testTag = "notif_center_pastor_care_switch",
+            onCheckedChange = {
+              pastorCareEnabled = it
+              updateExclusivePref(NotificationHelper.PREF_PASTOR_CARE_ALERTS, it)
+            }
+          )
+          RoleNotifToggleRow(
+            icon = Icons.Default.VolunteerActivism,
+            title = if (isTamil) "புதிய ஜெப விண்ணப்பங்கள்" else "New Prayer Requests",
+            subtitle = if (isTamil) "விசுவாசிகள் அனுப்பும் உடனடி ஜெபக் கோரிக்கைகள்" else "Instant alert for submitted believer prayers",
+            checked = pastorPrayersEnabled,
+            testTag = "notif_center_pastor_prayer_switch",
+            onCheckedChange = {
+              pastorPrayersEnabled = it
+              updateExclusivePref(NotificationHelper.PREF_PASTOR_PRAYER_ALERTS, it)
+            }
+          )
+          RoleNotifToggleRow(
+            icon = Icons.Default.HowToReg,
+            title = if (isTamil) "உறுப்பினர் ஒப்புதல் எச்சரிக்கைகள்" else "Member Approval Alerts",
+            subtitle = if (isTamil) "புதிய உறுப்பினர் விண்ணப்பங்கள்" else "New membership applications awaiting review",
+            checked = pastorApprovalsEnabled,
+            testTag = "notif_center_pastor_approval_switch",
+            onCheckedChange = {
+              pastorApprovalsEnabled = it
+              updateExclusivePref(NotificationHelper.PREF_PASTOR_APPROVAL_ALERTS, it)
+            }
+          )
+          RoleNotifToggleRow(
+            icon = Icons.Default.Cake,
+            title = if (isTamil) "வாராந்திர பிறந்தநாள் நினைவூட்டல்" else "Weekly 7-Day Birthdays",
+            subtitle = if (isTamil) "அடுத்த 7 நாட்கள் சபை பிறந்தநாள்கள்" else "Upcoming 7-day church celebrations",
+            checked = weeklyBirthdaysEnabled,
+            testTag = "notif_center_pastor_weekly_bday_switch",
+            onCheckedChange = {
+              weeklyBirthdaysEnabled = it
+              updateExclusivePref(NotificationHelper.PREF_PASTOR_WEEKLY_BIRTHDAYS, it)
+            }
+          )
+          HorizontalDivider(color = SoftBlueBorder)
+        } else if (userRole == UserRole.SUPER_ADMIN) {
+          Text(
+            text = if (isTamil) "சூப்பர் அட்மின் பிரத்யேக அறிவிப்புகள்" else "Exclusive Admin Alert Controls",
+            style = MaterialTheme.typography.labelMedium.copy(
+              fontWeight = FontWeight.Bold,
+              color = ClassicChurchBlue
+            )
+          )
+          RoleNotifToggleRow(
+            icon = Icons.Default.Security,
+            title = if (isTamil) "பாதுகாப்பு & தணிக்கை எச்சரிக்கைகள்" else "Security & Audit Alerts",
+            subtitle = if (isTamil) "பங்கு மாற்றங்கள் & போதகர் அழைப்புகள்" else "Role changes, pastor invites & governance logs",
+            checked = adminSecurityEnabled,
+            testTag = "notif_center_admin_security_switch",
+            onCheckedChange = {
+              adminSecurityEnabled = it
+              updateExclusivePref(NotificationHelper.PREF_ADMIN_SECURITY_ALERTS, it)
+            }
+          )
+          RoleNotifToggleRow(
+            icon = Icons.Default.HowToReg,
+            title = if (isTamil) "கணக்கு ஒப்புதல் எச்சரிக்கைகள்" else "Account Approval Alerts",
+            subtitle = if (isTamil) "புதிய சபை உறுப்பினர் விண்ணப்பங்கள்" else "Pending account & membership applications",
+            checked = adminApprovalsEnabled,
+            testTag = "notif_center_admin_approval_switch",
+            onCheckedChange = {
+              adminApprovalsEnabled = it
+              updateExclusivePref(NotificationHelper.PREF_ADMIN_APPROVAL_ALERTS, it)
+            }
+          )
+          RoleNotifToggleRow(
+            icon = Icons.Default.Cake,
+            title = if (isTamil) "வாராந்திர பிறந்தநாள் நினைவூட்டல்" else "Weekly 7-Day Birthdays",
+            subtitle = if (isTamil) "அடுத்த 7 நாட்கள் சபை பிறந்தநாள்கள்" else "Upcoming 7-day church celebrations",
+            checked = weeklyBirthdaysEnabled,
+            testTag = "notif_center_admin_weekly_bday_switch",
+            onCheckedChange = {
+              weeklyBirthdaysEnabled = it
+              updateExclusivePref(NotificationHelper.PREF_PASTOR_WEEKLY_BIRTHDAYS, it)
+            }
+          )
+          HorizontalDivider(color = SoftBlueBorder)
+        }
+
+        // Standard Church Preferences
         Row(
           modifier = Modifier.fillMaxWidth(),
           horizontalArrangement = Arrangement.SpaceBetween,
@@ -343,7 +522,7 @@ fun NotificationCenterDialog(
               )
             },
             colors = SwitchDefaults.colors(
-              checkedThumbColor = SurfaceWhite,
+              checkedThumbColor = TextWhite,
               checkedTrackColor = ClassicChurchBlue
             ),
             modifier = Modifier.testTag("notif_center_daily_verse_switch")
@@ -387,7 +566,7 @@ fun NotificationCenterDialog(
               )
             },
             colors = SwitchDefaults.colors(
-              checkedThumbColor = SurfaceWhite,
+              checkedThumbColor = TextWhite,
               checkedTrackColor = ClassicChurchBlue
             ),
             modifier = Modifier.testTag("notif_center_notices_switch")
