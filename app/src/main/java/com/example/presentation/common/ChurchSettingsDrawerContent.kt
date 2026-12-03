@@ -205,10 +205,12 @@ fun ChurchSettingsDrawerContent(
                 .background(Color.White),
               contentAlignment = Alignment.Center
             ) {
-              Image(
-                painter = painterResource(id = R.drawable.ic_church_logo),
+              ChurchLogoImage(
+                logoUrl = churchConfig.logoUrl,
                 contentDescription = null,
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier
+                  .size(38.dp)
+                  .clip(CircleShape)
               )
             }
 

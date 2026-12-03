@@ -207,7 +207,7 @@ fun RequestPastoralVisitDialog(
           label = { Text(stringResource(id = R.string.visit_location_prompt), color = TextSlate) },
           placeholder = {
             Text(
-              "e.g. Room 304, Apollo Hospital Greams Road or Street Address",
+              "Enter hospital room, ward, or full street address",
               color = com.example.ui.theme.TextMuted
             )
           },
@@ -283,7 +283,11 @@ fun RequestPastoralVisitDialog(
                     onDismiss()
                   },
                   onFailure = { err ->
-                    Toast.makeText(context, err.localizedMessage ?: "Failed to submit visit request.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(
+                      context,
+                      com.example.core.util.FriendlyErrorMessage.from(err, "Failed to submit visit request. Please try again."),
+                      Toast.LENGTH_LONG
+                    ).show()
                   }
                 )
               }

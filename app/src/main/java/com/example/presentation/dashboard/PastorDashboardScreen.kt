@@ -98,6 +98,7 @@ import com.example.data.sermon.SermonRepository
 import com.example.presentation.announcement.PastorAnnouncementsScreen
 import com.example.presentation.auth.AuthViewModel
 import com.example.presentation.common.AnimatedEntranceItem
+import com.example.presentation.common.ChurchLogoImage
 import com.example.presentation.common.ChurchPageHeroBanner
 import com.example.presentation.common.ChurchSettingsDrawerContent
 import com.example.presentation.common.MemberAvatar
@@ -319,8 +320,8 @@ fun PastorDashboardScreen(
                 .background(SoftBlueContainer),
               contentAlignment = Alignment.Center
             ) {
-              Image(
-                painter = painterResource(id = R.drawable.ic_church_logo),
+              ChurchLogoImage(
+                logoUrl = churchConfig.logoUrl,
                 contentDescription = null,
                 modifier = Modifier
                   .size(32.dp)
@@ -517,6 +518,7 @@ fun PastorDashboardScreen(
           1 -> PastorMembersScreen(
             memberRepository = memberRepository,
             currentPastorUid = userProfile.uid,
+            currentPastorName = userProfile.displayName.ifBlank { "Senior Pastor" },
             churchId = churchId,
             churchAdminRepository = churchAdminRepository
           )
@@ -545,6 +547,7 @@ fun PastorDashboardScreen(
             languageManager = languageManager,
             onOpenProfile = { isViewingProfile = true },
             onNavigateToMembers = { selectedTab = 1 },
+            churchAdminRepository = churchAdminRepository,
             initialTab = initialMinistryTab,
             pastorName = userProfile.displayName.ifBlank { "Senior Pastor" }
           )

@@ -265,7 +265,11 @@ fun PastoralCareAlertsScreen(
           coroutineScope.launch {
             val result = pastoralCareRepository.updateAlertStatus(alert.alertId, newStatus)
             result.onFailure { err ->
-              Toast.makeText(context, err.localizedMessage ?: "Failed to update alert", Toast.LENGTH_SHORT).show()
+              Toast.makeText(
+                context,
+                com.example.core.util.FriendlyErrorMessage.from(err, "Failed to update alert. Please try again."),
+                Toast.LENGTH_SHORT
+              ).show()
             }
           }
         },

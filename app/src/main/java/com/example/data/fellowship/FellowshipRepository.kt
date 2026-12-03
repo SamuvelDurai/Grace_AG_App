@@ -47,7 +47,7 @@ class FellowshipRepository(private val db: FirebaseFirestore) {
       nameEnglish = "Ignite Christian Youth Fellowship (CYA)",
       nameTamil = "இக்னைட் வாலிபர் ஐக்கியம்",
       areaZone = "Church Main Hall & Outreach",
-      leaderName = "Bro. Jason Durairaj (Youth Pastor)",
+      leaderName = "Bro. Jason Paul (Youth Pastor)",
       leaderPhone = "+91 91760 99887",
       meetingSchedule = "2nd & 4th Saturday • 5:00 PM - 7:00 PM",
       meetingLocation = "Grace Baptist Youth Chapel (2nd Floor)",

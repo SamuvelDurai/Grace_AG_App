@@ -104,7 +104,11 @@ fun PastorAnnouncementsScreen(
               val res = announcementRepository.deleteAnnouncement(target.announcementId)
               deletingNotice = null
               res.onFailure { err ->
-                Toast.makeText(context, err.localizedMessage ?: "Failed to delete notice", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                  context,
+                  com.example.core.util.FriendlyErrorMessage.from(err, "Failed to delete notice. Please try again."),
+                  Toast.LENGTH_LONG
+                ).show()
               }
             }
           },

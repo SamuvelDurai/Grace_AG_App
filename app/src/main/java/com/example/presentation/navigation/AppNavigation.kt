@@ -17,6 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import com.example.core.localization.LanguageManager
 import com.example.core.model.AccountStatus
+import com.example.core.model.ChurchConfig
 import com.example.core.model.UserRole
 import com.example.core.notifications.NotificationSyncObserver
 import com.example.presentation.common.AppUpdateChecker
@@ -73,6 +74,9 @@ fun AppNavigation(
 ) {
   val authState by viewModel.uiState.collectAsState()
   val currentLanguage by languageManager.currentLanguage.collectAsState()
+  val churchConfig by remember(churchAdminRepository) {
+    churchAdminRepository.observeChurchConfig("church_main")
+  }.collectAsState(initial = ChurchConfig())
   var screenState by remember { mutableStateOf(ScreenState.SPLASH) }
   var splashCompleted by remember { mutableStateOf(false) }
 
@@ -128,7 +132,8 @@ fun AppNavigation(
       SplashScreen(
         onAnimationFinished = {
           splashCompleted = true
-        }
+        },
+        churchLogoUrl = churchConfig.logoUrl
       )
     }
 
@@ -136,14 +141,16 @@ fun AppNavigation(
       OnboardingScreen(
         currentLanguage = currentLanguage,
         onLanguageSelected = { languageManager.setLanguage(it) },
-        onGetStarted = { screenState = ScreenState.PHONE_LOGIN }
+        onGetStarted = { screenState = ScreenState.PHONE_LOGIN },
+        churchLogoUrl = churchConfig.logoUrl
       )
     }
 
     ScreenState.PHONE_LOGIN -> {
       PhoneLoginScreen(
         viewModel = viewModel,
-        onNavigateToOtp = { screenState = ScreenState.OTP_VERIFY }
+        onNavigateToOtp = { screenState = ScreenState.OTP_VERIFY },
+        churchLogoUrl = churchConfig.logoUrl
       )
     }
 
@@ -278,7 +285,8 @@ fun AppNavigation(
         else -> {
           PhoneLoginScreen(
             viewModel = viewModel,
-            onNavigateToOtp = { screenState = ScreenState.OTP_VERIFY }
+            onNavigateToOtp = { screenState = ScreenState.OTP_VERIFY },
+            churchLogoUrl = churchConfig.logoUrl
           )
         }
       }

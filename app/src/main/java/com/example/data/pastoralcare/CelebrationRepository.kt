@@ -95,7 +95,7 @@ class CelebrationRepository(private val db: FirebaseFirestore) {
     val cleanName = memberName.trim()
     require(cleanName.isNotBlank()) { "Member name is required." }
     val parsed = ChurchCelebration.parseFlexibleDate(rawDate)
-      ?: throw IllegalArgumentException("Enter a valid date (e.g. 19/11/1995 or 19 Nov).")
+      ?: throw IllegalArgumentException("Please enter a valid date (DD/MM/YYYY or 19 Nov).")
     val (monthDay, displayDate) = parsed
     val cleanChurchId = churchId.ifBlank { "church_main" }
     val prefix = if (type == CelebrationType.BIRTHDAY) "bday" else "anniv"

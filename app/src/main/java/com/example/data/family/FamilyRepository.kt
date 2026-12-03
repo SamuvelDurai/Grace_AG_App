@@ -33,23 +33,23 @@ class FamilyRepository(private val db: FirebaseFirestore) {
     Family(
       familyId = "fam_local_member_1",
       churchId = "church_main",
-      familyName = "Samuel Durai Family",
+      familyName = "David Thomas Family",
       headUid = "local_member_1",
       headMemberId = "mem_1",
-      headName = "Samuel Durai",
+      headName = "David Thomas",
       headPhone = "9876543210",
       address = "42, Cross Street, Chennai",
       dependentMembers = listOf(
         FamilyMemberEntry(
           id = "dep_1",
-          name = "Esther Samuel",
+          name = "Rachel Thomas",
           relationship = "Spouse",
           gender = "Female",
           baptismStatus = "BAPTIZED"
         ),
         FamilyMemberEntry(
           id = "dep_2",
-          name = "Caleb Samuel",
+          name = "Daniel Thomas",
           relationship = "Son",
           gender = "Male",
           baptismStatus = "NOT_BAPTIZED"
@@ -59,7 +59,7 @@ class FamilyRepository(private val db: FirebaseFirestore) {
       sharedSubscriptionStatus = SubscriptionStatus.PAID,
       lastSubscriptionId = "sub_fam_local_member_1_2026_11",
       lastPaidByUid = "local_member_1",
-      lastPaidByName = "Samuel Durai",
+      lastPaidByName = "David Thomas",
       monthlyDuesAmount = 500.0
     )
   )
@@ -149,15 +149,44 @@ class FamilyRepository(private val db: FirebaseFirestore) {
     candidates: List<Family>,
     uid: String,
     fallbackFamilyId: String
-  ): Family? {
-    val matching = candidates.filter { fam ->
-      fam.headUid == uid || fam.linkedMemberUids.contains(uid) || fam.familyId == fallbackFamilyId
+  ): Family? = resolveBestFamilyForMember(candidates, uid, fallbackFamilyId)
+
+  companion object {
+    fun resolveBestFamilyForMember(
+      candidates: List<Family>,
+      uid: String,
+      preferredFamilyId: String = ""
+    ): Family? {
+      val cleanUid = uid.trim()
+      val cleanPref = preferredFamilyId.trim()
+      val matching = candidates.filter { fam ->
+        (cleanUid.isNotBlank() && (fam.headUid == cleanUid || fam.linkedMemberUids.contains(cleanUid))) ||
+          (cleanPref.isNotBlank() && fam.familyId == cleanPref)
+      }
+      if (matching.isEmpty()) return null
+
+      // 1. Prefer a shared household where this member joined under another Head
+      val joinedShared = matching.filter { fam ->
+        cleanUid.isNotBlank() && fam.headUid.isNotBlank() && fam.headUid != cleanUid && fam.linkedMemberUids.contains(cleanUid)
+      }
+      if (joinedShared.isNotEmpty()) {
+        return joinedShared.firstOrNull { it.familyId == cleanPref }
+          ?: joinedShared.maxByOrNull { it.totalHouseholdCount() }
+      }
+
+      // 2. Next prefer a multi-member household (even if this member is the Head)
+      val multiMember = matching.filter { fam ->
+        fam.totalHouseholdCount() > 1 || fam.dependentMembers.isNotEmpty() || fam.linkedMemberUids.distinct().size > 1
+      }
+      if (multiMember.isNotEmpty()) {
+        return multiMember.firstOrNull { it.familyId == cleanPref }
+          ?: multiMember.maxByOrNull { it.totalHouseholdCount() }
+      }
+
+      // 3. Fallback to explicit preferredFamilyId or first match
+      return matching.firstOrNull { cleanPref.isNotBlank() && it.familyId == cleanPref }
+        ?: matching.first()
     }
-    if (matching.isEmpty()) return null
-    return matching.firstOrNull { fam -> fam.headUid.isNotBlank() && fam.headUid != uid }
-      ?: matching.firstOrNull { fam -> fam.totalHouseholdCount() > 1 || fam.dependentMembers.isNotEmpty() }
-      ?: matching.firstOrNull { fam -> fam.familyId == fallbackFamilyId }
-      ?: matching.first()
   }
 
   suspend fun getFamilyById(familyId: String): Family? {
@@ -383,8 +412,17 @@ class FamilyRepository(private val db: FirebaseFirestore) {
 
     val saved = upsertFamily(updatedFamily).getOrThrow()
 
+    // Always detach target member from any stale solo or previous family so no duplicate households remain
+    runCatching {
+      detachMemberFromOtherFamilies(
+        memberUid = targetMember.uid,
+        keepFamilyId = saved.familyId,
+        churchId = saved.churchId
+      )
+    }
+
     // Best-effort Pastor/Admin cross-user sync (silently ignored when executed by a regular Family Head,
-    // whose relative adopts the familyId automatically on dashboard/profile load).
+    // whose relative adopts the familyId & cleans up their own solo family automatically on load).
     if (auth.currentUser != null) {
       runCatching {
         db.collection("users").document(targetMember.uid).update(
@@ -403,10 +441,445 @@ class FamilyRepository(private val db: FirebaseFirestore) {
           ),
           SetOptions.merge()
         ).await()
+        syncLookupFamilyReference(
+          membershipId = targetMember.membershipId,
+          phoneNumber = targetMember.phoneNumber,
+          familyId = saved.familyId,
+          familyName = saved.resolvedFamilyName()
+        )
       }
     }
 
     saved
+  }
+
+  /**
+   * Removes [memberUid] from every other Family document except [keepFamilyId].
+   * If an old family becomes empty (solo household with no other linked members or dependents),
+   * that ghost family document is deleted completely.
+   */
+  suspend fun detachMemberFromOtherFamilies(
+    memberUid: String,
+    keepFamilyId: String,
+    churchId: String = "church_main"
+  ) {
+    val cleanUid = memberUid.trim()
+    val cleanKeep = keepFamilyId.trim()
+    if (cleanUid.isBlank()) return
+
+    // In-memory cleanup
+    val inMemIterator = inMemoryFamilies.iterator()
+    var memChanged = false
+    val memUpdates = mutableListOf<Pair<Int, Family>>()
+    while (inMemIterator.hasNext()) {
+      val fam = inMemIterator.next()
+      if (fam.familyId == cleanKeep) continue
+      val involves = fam.headUid == cleanUid ||
+        fam.linkedMemberUids.contains(cleanUid) ||
+        fam.dependentMembers.any { it.linkedUid == cleanUid }
+      if (!involves) continue
+      val nextLinked = fam.linkedMemberUids.filter { it.isNotBlank() && it != cleanUid }.distinct()
+      val nextDeps = fam.dependentMembers.filterNot { it.linkedUid == cleanUid }
+      if (nextLinked.isEmpty() && nextDeps.isEmpty()) {
+        inMemIterator.remove()
+        memChanged = true
+      } else {
+        val nextHead = if (fam.headUid == cleanUid) nextLinked.firstOrNull().orEmpty() else fam.headUid
+        val nextHeadEntry = nextDeps.firstOrNull { it.linkedUid == nextHead }
+        val updatedFam = fam.copy(
+          headUid = nextHead,
+          headName = if (fam.headUid == cleanUid) (nextHeadEntry?.name ?: fam.headName) else fam.headName,
+          headPhone = if (fam.headUid == cleanUid) (nextHeadEntry?.phoneNumber ?: "") else fam.headPhone,
+          dependentMembers = nextDeps.filterNot { it.linkedUid.isNotBlank() && it.linkedUid == nextHead },
+          linkedMemberUids = nextLinked
+        )
+        memUpdates.add(inMemoryFamilies.indexOf(fam) to updatedFam)
+      }
+    }
+    memUpdates.forEach { (idx, fam) ->
+      if (idx in inMemoryFamilies.indices) {
+        inMemoryFamilies[idx] = fam
+        memChanged = true
+      }
+    }
+    if (memChanged) {
+      _familiesFlow.value = inMemoryFamilies.toList()
+    }
+
+    if (auth.currentUser == null) return
+
+    val candidateFamilies = linkedMapOf<String, Family>()
+
+    // 1. Direct check on default solo doc fam_<uid>
+    val soloId = "fam_$cleanUid"
+    if (soloId != cleanKeep) {
+      runCatching {
+        val snap = db.collection("families").document(soloId).get().await()
+        if (snap.exists()) {
+          snap.toObject(Family::class.java)?.let {
+            candidateFamilies[snap.id] = if (it.familyId.isBlank()) it.copy(familyId = snap.id) else it
+          }
+        }
+      }
+    }
+
+    // 2. Query any family where linkedMemberUids contains memberUid
+    runCatching {
+      val snap = db.collection("families")
+        .whereArrayContains("linkedMemberUids", cleanUid)
+        .limit(10)
+        .get()
+        .await()
+      snap.documents.forEach { doc ->
+        if (doc.id != cleanKeep) {
+          doc.toObject(Family::class.java)?.let {
+            candidateFamilies[doc.id] = if (it.familyId.isBlank()) it.copy(familyId = doc.id) else it
+          }
+        }
+      }
+    }
+
+    // 3. Process each stale family
+    for ((docId, oldFam) in candidateFamilies) {
+      if (docId == cleanKeep) continue
+      val nextLinked = oldFam.linkedMemberUids.filter { it.isNotBlank() && it != cleanUid }.distinct()
+      val nextDeps = oldFam.dependentMembers.filterNot { it.linkedUid == cleanUid }
+      val docRef = db.collection("families").document(docId)
+      if (nextLinked.isEmpty() && nextDeps.isEmpty()) {
+        runCatching { docRef.delete().await() }
+      } else {
+        val nextHeadUid = if (oldFam.headUid == cleanUid) nextLinked.firstOrNull().orEmpty() else oldFam.headUid
+        val promotedEntry = nextDeps.firstOrNull { it.linkedUid == nextHeadUid }
+        val remainingDeps = nextDeps.filterNot { it.linkedUid.isNotBlank() && it.linkedUid == nextHeadUid }
+        val serializedDeps = remainingDeps.map { entry ->
+          mapOf(
+            "id" to entry.id,
+            "name" to entry.name,
+            "relationship" to entry.relationship,
+            "dateOfBirth" to entry.dateOfBirth,
+            "gender" to entry.gender,
+            "baptismStatus" to entry.baptismStatus,
+            "phoneNumber" to entry.phoneNumber,
+            "linkedUid" to entry.linkedUid,
+            "membershipId" to entry.membershipId,
+            "profilePhotoUrl" to entry.profilePhotoUrl
+          )
+        }
+        val patch = hashMapOf<String, Any>(
+          "headUid" to nextHeadUid,
+          "linkedMemberUids" to nextLinked,
+          "dependentMembers" to serializedDeps,
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (oldFam.headUid == cleanUid && promotedEntry != null) {
+          patch["headName"] = promotedEntry.name
+          patch["headMemberId"] = "mem_$nextHeadUid"
+          patch["headPhone"] = promotedEntry.phoneNumber
+        }
+        runCatching { docRef.update(patch).await() }
+      }
+    }
+  }
+
+  /**
+   * Allows a believer to self-join an existing church household as a non-head member
+   * (e.g., Spouse, Son, Daughter, Father, Mother, Brother, Sister) and automatically removes
+   * their own stale solo family document so duplicate families are never left behind.
+   */
+  suspend fun joinExistingFamily(
+    targetFamilyId: String,
+    joiningMember: BelieverMember,
+    relationshipRole: String
+  ): Result<Family> = runCatching {
+    val cleanTargetId = targetFamilyId.trim()
+    val cleanUid = joiningMember.uid.trim()
+    require(cleanTargetId.isNotBlank()) { "Target family ID is required." }
+    require(cleanUid.isNotBlank()) { "Your account UID is missing. Please sign in again." }
+    require(cleanTargetId != "fam_$cleanUid") { "You cannot join your own solo household ID. Search for your Family Head instead." }
+
+    val cleanRole = relationshipRole.trim()
+      .takeIf { it.isNotBlank() && !it.equals("Head", ignoreCase = true) }
+      ?: "Family Member"
+
+    val memberEntry = FamilyMemberEntry(
+      id = "linked_$cleanUid",
+      name = joiningMember.fullName.ifBlank { "Church Member" },
+      relationship = cleanRole,
+      dateOfBirth = joiningMember.dateOfBirth,
+      gender = joiningMember.gender,
+      baptismStatus = joiningMember.baptismStatus.ifBlank { "NOT_BAPTIZED" },
+      phoneNumber = joiningMember.phoneNumber,
+      linkedUid = cleanUid,
+      membershipId = joiningMember.membershipId,
+      profilePhotoUrl = joiningMember.profilePhotoUrl
+    )
+
+    if (auth.currentUser == null) {
+      val existing = inMemoryFamilies.firstOrNull { it.familyId == cleanTargetId }
+        ?: throw IllegalStateException("That church household has not been created yet.")
+      val updated = existing.copy(
+        dependentMembers = existing.dependentMembers.filterNot { it.linkedUid == cleanUid } + memberEntry,
+        linkedMemberUids = (existing.linkedMemberUids + cleanUid).filter { it.isNotBlank() }.distinct()
+      )
+      val saved = upsertFamily(updated).getOrThrow()
+      detachMemberFromOtherFamilies(cleanUid, saved.familyId, saved.churchId)
+      return@runCatching saved
+    }
+
+    val entryMap = mapOf(
+      "id" to memberEntry.id,
+      "name" to memberEntry.name,
+      "relationship" to memberEntry.relationship,
+      "dateOfBirth" to memberEntry.dateOfBirth,
+      "gender" to memberEntry.gender,
+      "baptismStatus" to memberEntry.baptismStatus,
+      "phoneNumber" to memberEntry.phoneNumber,
+      "linkedUid" to memberEntry.linkedUid,
+      "membershipId" to memberEntry.membershipId,
+      "profilePhotoUrl" to memberEntry.profilePhotoUrl
+    )
+
+    val targetRef = db.collection("families").document(cleanTargetId)
+    try {
+      targetRef.update(
+        mapOf(
+          "linkedMemberUids" to FieldValue.arrayUnion(cleanUid),
+          "dependentMembers" to FieldValue.arrayUnion(entryMap),
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+      if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
+        throw IllegalStateException(
+          "That member has not started a church household yet. Ask them to tap 'Start Household' in My Church Family, or ask your Pastor to link your family."
+        )
+      }
+      handleFirestoreError(e, OperationType.UPDATE, targetRef.path)
+      throw e
+    } catch (e: Exception) {
+      handleFirestoreError(e, OperationType.UPDATE, targetRef.path)
+      throw e
+    }
+
+    val joinedFamily = getFamilyById(cleanTargetId)
+      ?: Family(familyId = cleanTargetId, churchId = joiningMember.churchId.ifBlank { "church_main" })
+
+    // Delete any stale solo family owned by this believer
+    runCatching {
+      detachMemberFromOtherFamilies(cleanUid, cleanTargetId, joinedFamily.churchId)
+    }
+
+    // Update this believer's own user, believer, and lookup records to the shared family
+    db.collection("users").document(cleanUid).update(
+      mapOf(
+        "familyId" to cleanTargetId,
+        "updatedAt" to FieldValue.serverTimestamp()
+      )
+    ).await()
+
+    val memberDocId = joiningMember.memberId.ifBlank { "mem_$cleanUid" }
+    db.collection("believers").document(memberDocId).set(
+      mapOf(
+        "familyId" to cleanTargetId,
+        "familyName" to joinedFamily.resolvedFamilyName(),
+        "familyRole" to if (joinedFamily.headUid == cleanUid) "FAMILY_HEAD" else "FAMILY_MEMBER",
+        "updatedAt" to FieldValue.serverTimestamp()
+      ),
+      SetOptions.merge()
+    ).await()
+
+    runCatching {
+      syncLookupFamilyReference(
+        membershipId = joiningMember.membershipId,
+        phoneNumber = joiningMember.phoneNumber,
+        familyId = cleanTargetId,
+        familyName = joinedFamily.resolvedFamilyName()
+      )
+    }
+
+    joinedFamily
+  }
+
+  /**
+   * Allows a member to leave a family household cleanly (if they are Head with other linked
+   * members, they must transfer Head first). Resets them to an Individual state with no ghost family.
+   */
+  suspend fun leaveFamily(
+    familyId: String,
+    member: BelieverMember
+  ): Result<Unit> = runCatching {
+    val cleanId = familyId.trim()
+    val cleanUid = member.uid.trim()
+    require(cleanId.isNotBlank() && cleanUid.isNotBlank()) { "Family and member IDs are required." }
+
+    val existing = getFamilyById(cleanId) ?: throw IllegalStateException("Family record not found.")
+    val otherLinked = existing.linkedMemberUids.filter { it.isNotBlank() && it != cleanUid }.distinct()
+    if (existing.headUid == cleanUid && otherLinked.isNotEmpty()) {
+      throw IllegalStateException("You are the Household Head. Transfer Head to another member first before leaving this family.")
+    }
+
+    val remainingDeps = existing.dependentMembers.filterNot { it.linkedUid == cleanUid }
+    if (existing.headUid == cleanUid && otherLinked.isEmpty() && remainingDeps.isEmpty()) {
+      deleteFamily(cleanId).getOrThrow()
+    } else {
+      upsertFamily(
+        existing.copy(
+          dependentMembers = remainingDeps,
+          linkedMemberUids = otherLinked
+        )
+      ).getOrThrow()
+    }
+
+    if (auth.currentUser != null) {
+      db.collection("users").document(cleanUid).update(
+        mapOf(
+          "familyId" to "",
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+      val memberDocId = member.memberId.ifBlank { "mem_$cleanUid" }
+      db.collection("believers").document(memberDocId).set(
+        mapOf(
+          "familyId" to "",
+          "familyName" to "",
+          "familyRole" to "INDIVIDUAL",
+          "updatedAt" to FieldValue.serverTimestamp()
+        ),
+        SetOptions.merge()
+      ).await()
+      runCatching {
+        syncLookupFamilyReference(
+          membershipId = member.membershipId,
+          phoneNumber = member.phoneNumber,
+          familyId = "",
+          familyName = ""
+        )
+      }
+    }
+  }
+
+  suspend fun deleteFamily(familyId: String): Result<Unit> = runCatching {
+    val cleanId = familyId.trim()
+    require(cleanId.isNotBlank()) { "Family ID is required." }
+    inMemoryFamilies.removeAll { it.familyId == cleanId }
+    _familiesFlow.value = inMemoryFamilies.toList()
+    if (auth.currentUser != null) {
+      val docRef = db.collection("families").document(cleanId)
+      try {
+        docRef.delete().await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, docRef.path)
+        throw e
+      }
+    }
+  }
+
+  /**
+   * Pastor/Admin maintenance tool: removes stale solo/duplicate family docs for members who
+   * already belong to a shared multi-member household, and re-syncs their user/believer familyId.
+   */
+  suspend fun cleanupDuplicateFamilies(churchId: String = "church_main"): Result<Int> = runCatching {
+    val all = if (auth.currentUser == null) {
+      inMemoryFamilies.filter { it.churchId == churchId }.toList()
+    } else {
+      db.collection("families")
+        .whereEqualTo("churchId", churchId)
+        .limit(250)
+        .get()
+        .await()
+        .documents
+        .mapNotNull { doc ->
+          doc.toObject(Family::class.java)?.let {
+            if (it.familyId.isBlank()) it.copy(familyId = doc.id) else it
+          }
+        }
+    }
+
+    // Map each uid to all families containing them
+    val uidToFamilies = mutableMapOf<String, MutableList<Family>>()
+    all.forEach { fam ->
+      val uids = (fam.linkedMemberUids + fam.headUid).filter { it.isNotBlank() }.distinct()
+      uids.forEach { uid ->
+        uidToFamilies.getOrPut(uid) { mutableListOf() }.add(fam)
+      }
+    }
+
+    val deletedIds = mutableSetOf<String>()
+    var cleanedCount = 0
+
+    // 1. Delete completely empty families
+    all.forEach { fam ->
+      if (fam.headUid.isBlank() && fam.linkedMemberUids.isEmpty() && fam.dependentMembers.isEmpty()) {
+        runCatching { deleteFamily(fam.familyId).getOrThrow() }.onSuccess {
+          deletedIds.add(fam.familyId)
+          cleanedCount++
+        }
+      }
+    }
+
+    // 2. For any user appearing in 2+ families, keep their authoritative shared household and remove solo ghost docs
+    uidToFamilies.forEach { (uid, fams) ->
+      val activeFams = fams.filterNot { it.familyId in deletedIds }
+      if (activeFams.size < 2) return@forEach
+      val best = resolveBestFamilyForMember(activeFams, uid) ?: return@forEach
+      activeFams.filter { it.familyId != best.familyId }.forEach { other ->
+        val otherLinked = other.linkedMemberUids.filter { it.isNotBlank() && it != uid }.distinct()
+        val otherDeps = other.dependentMembers.filterNot { it.linkedUid == uid }
+        if (otherLinked.isEmpty() && otherDeps.isEmpty()) {
+          runCatching { deleteFamily(other.familyId).getOrThrow() }.onSuccess {
+            deletedIds.add(other.familyId)
+            cleanedCount++
+          }
+        }
+      }
+      if (auth.currentUser != null) {
+        runCatching {
+          db.collection("users").document(uid).update(
+            mapOf("familyId" to best.familyId, "updatedAt" to FieldValue.serverTimestamp())
+          ).await()
+          db.collection("believers").document("mem_$uid").set(
+            mapOf(
+              "familyId" to best.familyId,
+              "familyName" to best.resolvedFamilyName(),
+              "familyRole" to if (best.headUid == uid) "FAMILY_HEAD" else "FAMILY_MEMBER",
+              "updatedAt" to FieldValue.serverTimestamp()
+            ),
+            SetOptions.merge()
+          ).await()
+        }
+      }
+    }
+
+    cleanedCount
+  }
+
+  private suspend fun syncLookupFamilyReference(
+    membershipId: String,
+    phoneNumber: String,
+    familyId: String,
+    familyName: String
+  ) {
+    val patch = mapOf(
+      "familyId" to familyId,
+      "familyName" to familyName,
+      "updatedAt" to FieldValue.serverTimestamp()
+    )
+    val cleanId = membershipId.trim().uppercase()
+    if (cleanId.isNotBlank() && cleanId != "PENDING ID") {
+      runCatching {
+        db.collection("memberLookup").document("id_$cleanId").update(patch).await()
+      }
+    }
+    val digits = phoneNumber.filter { it.isDigit() }
+    if (digits.length >= 10) {
+      runCatching {
+        db.collection("memberLookup").document("phone_${digits.takeLast(10)}").update(patch).await()
+      }
+    }
   }
 
   suspend fun updateMemberRoleInFamily(
@@ -504,14 +977,14 @@ class FamilyRepository(private val db: FirebaseFirestore) {
 
     if (auth.currentUser != null && removedUid != null) {
       runCatching {
-        val standaloneFamId = "fam_$removedUid"
         db.collection("users").document(removedUid).update(
-          mapOf("familyId" to standaloneFamId, "updatedAt" to FieldValue.serverTimestamp())
+          mapOf("familyId" to "", "updatedAt" to FieldValue.serverTimestamp())
         ).await()
         db.collection("believers").document("mem_$removedUid").set(
           mapOf(
-            "familyId" to standaloneFamId,
-            "familyRole" to "FAMILY_HEAD",
+            "familyId" to "",
+            "familyName" to "",
+            "familyRole" to "INDIVIDUAL",
             "updatedAt" to FieldValue.serverTimestamp()
           ),
           SetOptions.merge()

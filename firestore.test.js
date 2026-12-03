@@ -1276,6 +1276,393 @@ test("Church celebrations allow all members to view birthdays and send wishes, b
   await assertSucceeds(pastorDb.collection("churchCelebrations").doc("anniv_couple1").delete());
 });
 
+test("Pastor and Super Admin user approval, suspension, and permanent deletion enforce role hierarchy and cascade cleanup", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("admin_1").set({
+      uid: "admin_1",
+      displayName: "Primary Super Admin",
+      role: "SUPER_ADMIN",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("admin_2").set({
+      uid: "admin_2",
+      displayName: "Second Super Admin",
+      role: "SUPER_ADMIN",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("pastor_1").set({
+      uid: "pastor_1",
+      displayName: "Senior Pastor",
+      role: "PASTOR",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("pastor_2").set({
+      uid: "pastor_2",
+      displayName: "Associate Pastor",
+      role: "PASTOR",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("believer_1").set({
+      uid: "believer_1",
+      displayName: "Sister Hannah",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "PENDING"
+    });
+    await db.collection("users").doc("believer_2").set({
+      uid: "believer_2",
+      displayName: "Brother Caleb",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+
+    // Related records for believer_1 cascade delete
+    await db.collection("believers").doc("mem_believer_1").set({
+      memberId: "mem_believer_1",
+      uid: "believer_1",
+      churchId: "church_main",
+      fullName: "Sister Hannah"
+    });
+    await db.collection("membershipApplications").doc("believer_1").set({
+      applicationId: "believer_1",
+      uid: "believer_1",
+      churchId: "church_main",
+      fullName: "Sister Hannah",
+      status: "PENDING"
+    });
+    await db.collection("families").doc("fam_believer_1").set({
+      familyId: "fam_believer_1",
+      churchId: "church_main",
+      headUid: "believer_1",
+      linkedMemberUids: ["believer_1"],
+      sharedSubscriptionStatus: "PENDING"
+    });
+    await db.collection("memberLookup").doc("believer_1").set({
+      uid: "believer_1",
+      churchId: "church_main",
+      fullName: "Sister Hannah"
+    });
+    await db.collection("prayerRequests").doc("pr_b1").set({
+      requestId: "pr_b1",
+      uid: "believer_1",
+      churchId: "church_main",
+      title: "Family",
+      description: "Pray for family",
+      privacy: "PASTOR_ONLY",
+      status: "NEW"
+    });
+    await db.collection("pastoralCareAlerts").doc("pca_b1").set({
+      alertId: "pca_b1",
+      churchId: "church_main",
+      memberUid: "believer_1",
+      memberName: "Sister Hannah",
+      careType: "COUNSELING",
+      status: "PENDING"
+    });
+    await db.collection("churchCelebrations").doc("bday_believer_1").set({
+      celebrationId: "bday_believer_1",
+      churchId: "church_main",
+      memberUid: "believer_1",
+      memberName: "Sister Hannah",
+      type: "BIRTHDAY",
+      monthDay: "05-14",
+      displayDate: "14 May",
+      wishCount: 0,
+      wishedByUids: [],
+      recentWishes: []
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext("admin_1").firestore();
+  const pastorDb = testEnv.authenticatedContext("pastor_1").firestore();
+  const believerDb = testEnv.authenticatedContext("believer_2").firestore();
+
+  // Pastor can approve, suspend, and reactivate a BELIEVER (without changing role)
+  await assertSucceeds(
+    pastorDb.collection("users").doc("believer_1").update({
+      accountStatus: "APPROVED",
+      profileCompleted: true
+    })
+  );
+  await assertSucceeds(
+    pastorDb.collection("users").doc("believer_1").update({
+      accountStatus: "SUSPENDED"
+    })
+  );
+  await assertSucceeds(
+    pastorDb.collection("users").doc("believer_1").update({
+      accountStatus: "APPROVED"
+    })
+  );
+
+  // Pastor CANNOT escalate a BELIEVER to PASTOR or SUPER_ADMIN
+  await assertFails(
+    pastorDb.collection("users").doc("believer_1").update({
+      role: "PASTOR"
+    })
+  );
+
+  // Pastor CANNOT suspend or delete another PASTOR, a SUPER_ADMIN, or self
+  await assertFails(pastorDb.collection("users").doc("pastor_2").update({ accountStatus: "SUSPENDED" }));
+  await assertFails(pastorDb.collection("users").doc("pastor_2").delete());
+  await assertFails(pastorDb.collection("users").doc("admin_1").update({ accountStatus: "SUSPENDED" }));
+  await assertFails(pastorDb.collection("users").doc("admin_1").delete());
+  await assertFails(pastorDb.collection("users").doc("pastor_1").delete());
+
+  // Believer CANNOT delete any user
+  await assertFails(believerDb.collection("users").doc("believer_1").delete());
+  await assertFails(believerDb.collection("users").doc("believer_2").delete());
+
+  // Pastor CAN permanently delete a BELIEVER and cascade-delete all related records
+  await assertSucceeds(pastorDb.collection("believers").doc("mem_believer_1").delete());
+  await assertSucceeds(pastorDb.collection("membershipApplications").doc("believer_1").delete());
+  await assertSucceeds(pastorDb.collection("families").doc("fam_believer_1").delete());
+  await assertSucceeds(pastorDb.collection("memberLookup").doc("believer_1").delete());
+  await assertSucceeds(pastorDb.collection("prayerRequests").doc("pr_b1").delete());
+  await assertSucceeds(pastorDb.collection("pastoralCareAlerts").doc("pca_b1").delete());
+  await assertSucceeds(pastorDb.collection("churchCelebrations").doc("bday_believer_1").delete());
+  await assertSucceeds(pastorDb.collection("users").doc("believer_1").delete());
+
+  // Super Admin CAN suspend and permanently delete both BELIEVER and PASTOR
+  await assertSucceeds(adminDb.collection("users").doc("pastor_2").update({ accountStatus: "SUSPENDED" }));
+  await assertSucceeds(adminDb.collection("users").doc("pastor_2").delete());
+  await assertSucceeds(adminDb.collection("users").doc("believer_2").delete());
+
+  // Super Admin CANNOT delete self or another SUPER_ADMIN
+  await assertFails(adminDb.collection("users").doc("admin_1").delete());
+  await assertFails(adminDb.collection("users").doc("admin_2").delete());
+});
+
+test("Both Super Admin and Pastor can update church logoUrl with HTTPS Drive link, while Pastor cannot edit other church fields and unsafe URLs fail", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("admin_logo").set({
+      uid: "admin_logo",
+      displayName: "Super Admin",
+      role: "SUPER_ADMIN",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("pastor_logo").set({
+      uid: "pastor_logo",
+      displayName: "Pastor John",
+      role: "PASTOR",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("believer_logo").set({
+      uid: "believer_logo",
+      displayName: "Believer Sarah",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("churches").doc("church_main").set({
+      churchId: "church_main",
+      name: "GRACE AG",
+      defaultLanguage: "en",
+      monthlyDuesAmount: 500,
+      logoUrl: ""
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext("admin_logo").firestore();
+  const pastorDb = testEnv.authenticatedContext("pastor_logo").firestore();
+  const believerDb = testEnv.authenticatedContext("believer_logo").firestore();
+
+  const validDriveThumb = "https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOpQrStUvWxYz12345&sz=w1000";
+
+  // Pastor can update ONLY logoUrl (and updatedAt) with valid HTTPS URL or empty string
+  await assertSucceeds(
+    pastorDb.collection("churches").doc("church_main").update({
+      logoUrl: validDriveThumb
+    })
+  );
+  await assertSucceeds(
+    pastorDb.collection("churches").doc("church_main").update({
+      logoUrl: ""
+    })
+  );
+
+  // Pastor CANNOT modify non-logo fields on churches/{churchId}
+  await assertFails(
+    pastorDb.collection("churches").doc("church_main").update({
+      logoUrl: validDriveThumb,
+      name: "Hijacked Church"
+    })
+  );
+  await assertFails(
+    pastorDb.collection("churches").doc("church_main").update({
+      monthlyDuesAmount: 9999
+    })
+  );
+
+  // Believer CANNOT update logoUrl
+  await assertFails(
+    believerDb.collection("churches").doc("church_main").update({
+      logoUrl: validDriveThumb
+    })
+  );
+
+  // Super Admin can update logoUrl along with other fields
+  await assertSucceeds(
+    adminDb.collection("churches").doc("church_main").update({
+      logoUrl: validDriveThumb,
+      name: "GRACE AG"
+    })
+  );
+
+  // Unsafe schemes or oversized URLs are rejected for BOTH Pastor and Super Admin
+  await assertFails(
+    pastorDb.collection("churches").doc("church_main").update({
+      logoUrl: "javascript:alert(1)"
+    })
+  );
+  await assertFails(
+    adminDb.collection("churches").doc("church_main").update({
+      logoUrl: "http://example.com/logo.png"
+    })
+  );
+  await assertFails(
+    adminDb.collection("churches").doc("church_main").update({
+      logoUrl: "https://drive.google.com/" + "a".repeat(1005)
+    })
+  );
+});
+
+test("Believer can self-join a same-church family without hijacking Head, delete own empty solo family, and leave a family", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("head_sj").set({
+      uid: "head_sj",
+      displayName: "Joseph Head",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "APPROVED",
+      familyId: "fam_head_sj"
+    });
+    await db.collection("users").doc("joiner_sj").set({
+      uid: "joiner_sj",
+      displayName: "Mary Spouse",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "APPROVED",
+      familyId: "fam_joiner_sj"
+    });
+    await db.collection("users").doc("other_church_sj").set({
+      uid: "other_church_sj",
+      displayName: "Other Church User",
+      role: "BELIEVER",
+      churchId: "church_other",
+      accountStatus: "APPROVED",
+      familyId: ""
+    });
+
+    await db.collection("families").doc("fam_head_sj").set({
+      familyId: "fam_head_sj",
+      churchId: "church_main",
+      familyName: "Joseph Family",
+      headUid: "head_sj",
+      headMemberId: "mem_head_sj",
+      headName: "Joseph Head",
+      dependentMembers: [],
+      linkedMemberUids: ["head_sj"],
+      sharedSubscriptionStatus: "PENDING"
+    });
+
+    await db.collection("families").doc("fam_joiner_sj").set({
+      familyId: "fam_joiner_sj",
+      churchId: "church_main",
+      familyName: "Mary Family",
+      headUid: "joiner_sj",
+      headMemberId: "mem_joiner_sj",
+      headName: "Mary Spouse",
+      dependentMembers: [],
+      linkedMemberUids: ["joiner_sj"],
+      sharedSubscriptionStatus: "PENDING"
+    });
+  });
+
+  const joinerDb = testEnv.authenticatedContext("joiner_sj").firestore();
+  const otherChurchDb = testEnv.authenticatedContext("other_church_sj").firestore();
+  const headDb = testEnv.authenticatedContext("head_sj").firestore();
+
+  // Different-church believer CANNOT self-join church_main family
+  await assertFails(
+    otherChurchDb.collection("families").doc("fam_head_sj").update({
+      linkedMemberUids: ["head_sj", "other_church_sj"],
+      dependentMembers: [
+        { id: "linked_other_church_sj", name: "Other Church User", relationship: "Other", linkedUid: "other_church_sj" }
+      ]
+    })
+  );
+
+  // Self-joiner CANNOT hijack headUid or change sharedSubscriptionStatus
+  await assertFails(
+    joinerDb.collection("families").doc("fam_head_sj").update({
+      headUid: "joiner_sj",
+      linkedMemberUids: ["head_sj", "joiner_sj"],
+      dependentMembers: []
+    })
+  );
+  await assertFails(
+    joinerDb.collection("families").doc("fam_head_sj").update({
+      sharedSubscriptionStatus: "PAID",
+      linkedMemberUids: ["head_sj", "joiner_sj"]
+    })
+  );
+  // Self-joiner CANNOT add someone else's UID
+  await assertFails(
+    joinerDb.collection("families").doc("fam_head_sj").update({
+      linkedMemberUids: ["head_sj", "other_church_sj"]
+    })
+  );
+
+  // Same-church believer CAN self-join by appending themselves to linkedMemberUids & dependentMembers
+  await assertSucceeds(
+    joinerDb.collection("families").doc("fam_head_sj").update({
+      linkedMemberUids: ["head_sj", "joiner_sj"],
+      dependentMembers: [
+        { id: "linked_joiner_sj", name: "Mary Spouse", relationship: "Spouse", linkedUid: "joiner_sj" }
+      ]
+    })
+  );
+
+  // Now joiner_sj can read fam_head_sj and adopt fam_head_sj on their own user doc
+  await assertSucceeds(joinerDb.collection("families").doc("fam_head_sj").get());
+  await assertSucceeds(
+    joinerDb.collection("users").doc("joiner_sj").update({
+      familyId: "fam_head_sj"
+    })
+  );
+
+  // Joiner CAN delete their own stale EMPTY solo family doc (fam_joiner_sj)
+  await assertSucceeds(joinerDb.collection("families").doc("fam_joiner_sj").delete());
+
+  // Head CANNOT delete fam_head_sj while another member is linked (2 linkedMemberUids)
+  await assertFails(headDb.collection("families").doc("fam_head_sj").delete());
+
+  // Joined non-head member CAN leave fam_head_sj and reset their own user familyId to ""
+  await assertSucceeds(
+    joinerDb.collection("families").doc("fam_head_sj").update({
+      linkedMemberUids: ["head_sj"],
+      dependentMembers: []
+    })
+  );
+  await assertSucceeds(
+    joinerDb.collection("users").doc("joiner_sj").update({
+      familyId: ""
+    })
+  );
+});
+
+
 
 
 

@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import com.example.core.model.PrayerPrivacy
+import com.example.core.util.toFriendlyMessage
 import com.example.data.prayer.PrayerRepository
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.ErrorRed
@@ -137,7 +138,7 @@ fun PrayerRequestDialog(
           value = title,
           onValueChange = { title = it },
           label = { Text("Prayer Request Title", color = TextSlate) },
-          placeholder = { Text("e.g. Healing, Family Peace, Guidance", color = com.example.ui.theme.TextMuted) },
+          placeholder = { Text("Enter a short title for your prayer request", color = com.example.ui.theme.TextMuted) },
           modifier = Modifier.fillMaxWidth().testTag("prayer_title_input"),
           shape = RoundedCornerShape(12.dp),
           colors = OutlinedTextFieldDefaults.colors(
@@ -258,7 +259,7 @@ fun PrayerRequestDialog(
                 result.onSuccess {
                   onDismiss()
                 }.onFailure { err ->
-                  submitError = err.localizedMessage ?: "Failed to submit prayer request. Please try again."
+                  submitError = err.toFriendlyMessage("Failed to submit prayer request. Please try again.")
                 }
               }
             }

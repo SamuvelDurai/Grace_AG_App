@@ -161,7 +161,11 @@ fun FellowshipScreen(
               val res = fellowshipRepository.deleteGroup(target.groupId)
               deletingGroup = null
               res.onFailure { err ->
-                Toast.makeText(context, err.localizedMessage ?: "Failed to delete group", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                  context,
+                  com.example.core.util.FriendlyErrorMessage.from(err, "Failed to delete group. Please try again."),
+                  Toast.LENGTH_LONG
+                ).show()
               }
             }
           },

@@ -164,7 +164,7 @@ fun CreateOrEditEventDialog(
             errorMsg = null
           },
           label = { Text(if (isTamil) "நிகழ்வின் தலைப்பு (ஆங்கிலம்)*" else "Event Title (English)*") },
-          placeholder = { Text("e.g. Good Friday Communion Service", color = TextMuted) },
+          placeholder = { Text("Enter event title", color = TextMuted) },
           singleLine = true,
           colors = fieldColors,
           modifier = Modifier
@@ -176,7 +176,7 @@ fun CreateOrEditEventDialog(
           value = titleTa,
           onValueChange = { titleTa = it },
           label = { Text(if (isTamil) "நிகழ்வின் தலைப்பு (தமிழ்)" else "Event Title (Tamil - Optional)") },
-          placeholder = { Text("உ.ம். புனித வெள்ளி ஆராதனை", color = TextMuted) },
+          placeholder = { Text("நிகழ்வின் தலைப்பை உள்ளிடவும்", color = TextMuted) },
           singleLine = true,
           colors = fieldColors,
           modifier = Modifier.fillMaxWidth()
@@ -189,7 +189,7 @@ fun CreateOrEditEventDialog(
             errorMsg = null
           },
           label = { Text(if (isTamil) "தேதி*" else "Event Date*") },
-          placeholder = { Text("e.g. Sunday, 15 Dec 2026", color = TextMuted) },
+          placeholder = { Text("Enter event date", color = TextMuted) },
           singleLine = true,
           colors = fieldColors,
           modifier = Modifier

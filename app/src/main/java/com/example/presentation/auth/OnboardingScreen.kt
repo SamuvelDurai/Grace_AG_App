@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.core.localization.LanguageManager
 import com.example.presentation.common.AnimatedEntranceItem
+import com.example.presentation.common.ChurchLogoImage
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.CleanBackground
 import com.example.ui.theme.DeepRoyalNavy
@@ -65,6 +66,7 @@ fun OnboardingScreen(
   currentLanguage: String,
   onLanguageSelected: (String) -> Unit,
   onGetStarted: () -> Unit,
+  churchLogoUrl: String = "",
   modifier: Modifier = Modifier
 ) {
   Surface(
@@ -136,8 +138,8 @@ fun OnboardingScreen(
                     .background(Color.White),
                   contentAlignment = Alignment.Center
                 ) {
-                  Image(
-                    painter = painterResource(id = R.drawable.ic_church_logo),
+                  ChurchLogoImage(
+                    logoUrl = churchLogoUrl,
                     contentDescription = stringResource(id = R.string.app_name),
                     modifier = Modifier
                       .size(66.dp)

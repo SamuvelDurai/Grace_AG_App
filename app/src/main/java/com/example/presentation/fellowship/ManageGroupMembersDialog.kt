@@ -254,7 +254,7 @@ fun ManageGroupMembersDialog(
             if (groupResult.isFailure) {
               Toast.makeText(
                 context,
-                groupResult.exceptionOrNull()?.localizedMessage ?: "Failed to update group members",
+                com.example.core.util.FriendlyErrorMessage.from(groupResult.exceptionOrNull(), "Failed to update group members. Please try again."),
                 Toast.LENGTH_LONG
               ).show()
               return@launch

@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.presentation.common.ChurchLogoImage
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.DeepRoyalNavy
 import com.example.ui.theme.TextIceBlue
@@ -43,6 +44,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun SplashScreen(
   onAnimationFinished: () -> Unit,
+  churchLogoUrl: String = "",
   modifier: Modifier = Modifier
 ) {
   val scale = remember { Animatable(0.75f) }
@@ -111,8 +113,8 @@ fun SplashScreen(
             .background(Color.White),
           contentAlignment = Alignment.Center
         ) {
-          Image(
-            painter = painterResource(id = R.drawable.ic_church_logo),
+          ChurchLogoImage(
+            logoUrl = churchLogoUrl,
             contentDescription = stringResource(id = R.string.app_name),
             modifier = Modifier
               .size(86.dp)

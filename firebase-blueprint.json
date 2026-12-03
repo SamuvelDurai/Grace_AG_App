@@ -8,6 +8,7 @@
       "documentId": "churchId",
       "fields": {
         "name": { "type": "string", "required": true },
+        "logoUrl": { "type": "string", "required": false },
         "address": { "type": "string", "required": false },
         "phone": { "type": "string", "required": false },
         "email": { "type": "string", "required": false },

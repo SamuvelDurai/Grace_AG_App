@@ -8,6 +8,7 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 data class ChurchConfig(
   val churchId: String = "church_main",
   val name: String = "GRACE AG",
+  val logoUrl: String = "",
   val address: String = "12, Cross Street, Chennai, Tamil Nadu",
   val phone: String = "+91 44 2456 7890",
   val email: String = "office@gracechurch.org",

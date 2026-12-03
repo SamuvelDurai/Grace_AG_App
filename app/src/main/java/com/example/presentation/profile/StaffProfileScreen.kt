@@ -89,6 +89,7 @@ import com.example.core.model.ChurchConfig
 import com.example.core.model.UserProfile
 import com.example.core.model.UserRole
 import com.example.core.util.ProfilePhotoHelper
+import com.example.core.util.toFriendlyMessage
 import com.example.presentation.auth.AuthViewModel
 import com.example.presentation.common.MemberAvatar
 import com.example.ui.theme.ClassicChurchBlue
@@ -188,7 +189,7 @@ fun StaffProfileScreen(
             }.onFailure { err ->
               Toast.makeText(
                 context,
-                err.localizedMessage ?: "Failed to save photo",
+                err.toFriendlyMessage("Failed to save photo. Please try again."),
                 Toast.LENGTH_LONG
               ).show()
             }
@@ -538,7 +539,7 @@ fun StaffProfileScreen(
               value = designation,
               onValueChange = { designation = it },
               label = if (isTamil) "பதவி / ஊழியத் தலைப்பு" else "Title / Designation",
-              placeholder = if (isAdmin) "e.g., Church Super Admin" else "e.g., Senior Pastor / Youth Pastor",
+              placeholder = if (isAdmin) "Enter administrative title" else "Enter pastoral title",
               icon = Icons.Default.Badge,
               testTag = "staff_profile_designation_input"
             )
@@ -675,7 +676,7 @@ fun StaffProfileScreen(
               value = servingSince,
               onValueChange = { servingSince = it },
               label = if (isTamil) "ஊழியம் தொடங்கிய ஆண்டு" else "Serving Since (Year)",
-              placeholder = "e.g., 2016",
+              placeholder = "YYYY",
               icon = Icons.Default.VerifiedUser,
               keyboardType = KeyboardType.Number,
               testTag = "staff_profile_since_input"
@@ -739,7 +740,7 @@ fun StaffProfileScreen(
                 ).show()
               }.onFailure { err ->
                 isErrorFeedback = true
-                feedbackMessage = err.localizedMessage ?: "Failed to save profile details."
+                feedbackMessage = err.toFriendlyMessage("Failed to save profile details. Please try again.")
               }
             }
           },

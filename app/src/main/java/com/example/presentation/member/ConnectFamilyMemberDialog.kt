@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.model.BelieverMember
 import com.example.core.model.FamilyMemberEntry
+import com.example.core.util.toFriendlyMessage
 import com.example.data.member.MemberRepository
 import com.example.presentation.common.MemberAvatar
 import com.example.ui.theme.ClassicChurchBlue
@@ -214,7 +215,7 @@ fun ConnectFamilyMemberDialog(
                 fontSize = 12.sp
               )
             },
-            placeholder = { Text("e.g. GAG-2026-0002", color = TextMuted) },
+            placeholder = { Text("Enter Membership ID or mobile number", color = TextMuted) },
             singleLine = true,
             modifier = Modifier
               .weight(1f)
@@ -252,7 +253,7 @@ fun ConnectFamilyMemberDialog(
                     matchedMember = found
                   }
                 }.onFailure { err ->
-                  searchError = err.localizedMessage ?: "Search failed"
+                  searchError = err.toFriendlyMessage("Unable to search right now. Please try again.")
                 }
               }
             },
@@ -609,3 +610,281 @@ fun EditFamilyMemberRoleDialog(
     }
   )
 }
+
+@Composable
+fun JoinExistingFamilyDialog(
+  currentUid: String,
+  churchId: String,
+  memberRepository: MemberRepository,
+  onDismiss: () -> Unit,
+  onJoinFamily: (targetFamilyId: String, targetFamilyName: String, relationshipRole: String) -> Unit
+) {
+  val coroutineScope = rememberCoroutineScope()
+  var searchQuery by remember { mutableStateOf("") }
+  var isSearching by remember { mutableStateOf(false) }
+  var matchedHead by remember { mutableStateOf<BelieverMember?>(null) }
+  var searchError by remember { mutableStateOf<String?>(null) }
+  var selectedRole by remember { mutableStateOf("Spouse") }
+
+  AlertDialog(
+    onDismissRequest = onDismiss,
+    containerColor = SurfaceWhite,
+    title = {
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = "Join Existing Church Family",
+          style = MaterialTheme.typography.titleMedium.copy(
+            fontWeight = FontWeight.Bold,
+            color = TextDeepNavy
+          )
+        )
+        Text(
+          text = "Search your Family Head by Membership ID or 10-digit mobile number to join their household.",
+          style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
+        )
+      }
+    },
+    text = {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+      ) {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          OutlinedTextField(
+            value = searchQuery,
+            onValueChange = {
+              searchQuery = it
+              searchError = null
+            },
+            label = { Text("Head's Member ID or 10-digit Phone", color = TextSlate, fontSize = 12.sp) },
+            placeholder = { Text("Enter Membership ID or mobile number", color = TextMuted) },
+            singleLine = true,
+            modifier = Modifier
+              .weight(1f)
+              .testTag("join_family_search_input"),
+            colors = OutlinedTextFieldDefaults.colors(
+              focusedTextColor = TextDeepNavy,
+              unfocusedTextColor = TextDeepNavy,
+              focusedBorderColor = ClassicChurchBlue,
+              unfocusedBorderColor = SoftBlueBorder,
+              focusedContainerColor = SurfaceWhite,
+              unfocusedContainerColor = SurfaceWhite,
+              cursorColor = ClassicChurchBlue
+            )
+          )
+
+          Button(
+            onClick = {
+              searchError = null
+              if (searchQuery.isBlank()) {
+                searchError = "Enter your Family Head's Membership ID or 10-digit phone number."
+                return@Button
+              }
+              isSearching = true
+              coroutineScope.launch {
+                val res = memberRepository.lookupBelieverByIdOrPhone(searchQuery, churchId)
+                isSearching = false
+                res.onSuccess { found ->
+                  when {
+                    found == null -> {
+                      matchedHead = null
+                      searchError = "No church member found with that Membership ID or Phone Number."
+                    }
+                    found.uid == currentUid -> {
+                      matchedHead = null
+                      searchError = "That is your own account. Search for your Family Head's ID or phone instead."
+                    }
+                    else -> {
+                      matchedHead = found
+                    }
+                  }
+                }.onFailure { err ->
+                  searchError = err.toFriendlyMessage("Unable to search right now. Please try again.")
+                }
+              }
+            },
+            enabled = !isSearching,
+            colors = ButtonDefaults.buttonColors(
+              containerColor = ClassicChurchBlue,
+              contentColor = TextWhite
+            ),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("join_family_lookup_button")
+          ) {
+            if (isSearching) {
+              CircularProgressIndicator(
+                color = TextWhite,
+                strokeWidth = 2.dp,
+                modifier = Modifier.size(16.dp)
+              )
+            } else {
+              Icon(
+                imageVector = Icons.Default.PersonSearch,
+                contentDescription = "Find Family Head",
+                tint = TextWhite,
+                modifier = Modifier.size(18.dp)
+              )
+            }
+          }
+        }
+
+        if (!searchError.isNullOrBlank()) {
+          Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = ErrorRedContainer,
+            border = BorderStroke(1.dp, ErrorRed),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Text(
+              text = searchError!!,
+              color = ErrorRed,
+              style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+              modifier = Modifier.padding(10.dp)
+            )
+          }
+        }
+
+        if (matchedHead != null) {
+          val head = matchedHead!!
+          val resolvedFamId = head.familyId.ifBlank { "fam_${head.uid}" }
+          val resolvedFamName = head.familyName.ifBlank { "${head.fullName.ifBlank { "Church" }} Family" }
+
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = SuccessGreenContainer,
+            border = BorderStroke(1.dp, SuccessGreen),
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("matched_join_family_card")
+          ) {
+            Row(
+              modifier = Modifier.padding(12.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              MemberAvatar(
+                photoUrl = head.profilePhotoUrl,
+                displayName = head.fullName,
+                size = 44.dp
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = resolvedFamName,
+                  fontWeight = FontWeight.Bold,
+                  color = TextDeepNavy,
+                  fontSize = 14.sp
+                )
+                Text(
+                  text = "Head: ${head.fullName} • ${head.membershipId}",
+                  color = SuccessGreen,
+                  fontWeight = FontWeight.SemiBold,
+                  fontSize = 12.sp
+                )
+                Text(
+                  text = "Family ID: $resolvedFamId",
+                  color = TextSlate,
+                  fontSize = 11.sp
+                )
+              }
+            }
+          }
+
+          HorizontalDivider(color = SoftBlueBorder)
+
+          Text(
+            text = "Your Role in this Family *",
+            style = MaterialTheme.typography.labelMedium.copy(
+              fontWeight = FontWeight.Bold,
+              color = TextDeepNavy
+            )
+          )
+
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            HOUSEHOLD_RELATIONSHIP_ROLES.forEach { role ->
+              val isSelected = selectedRole == role
+              FilterChip(
+                selected = isSelected,
+                onClick = { selectedRole = role },
+                label = {
+                  Text(
+                    text = role,
+                    color = if (isSelected) TextWhite else TextDeepNavy,
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                  )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = ClassicChurchBlue,
+                  selectedLabelColor = TextWhite,
+                  containerColor = SurfaceWhite,
+                  labelColor = TextDeepNavy
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                  enabled = true,
+                  selected = isSelected,
+                  borderColor = SoftBlueBorder,
+                  selectedBorderColor = ClassicChurchBlue
+                ),
+                modifier = Modifier.testTag("join_role_chip_${role.lowercase()}")
+              )
+            }
+          }
+        }
+      }
+    },
+    confirmButton = {
+      val target = matchedHead
+      Button(
+        onClick = {
+          if (target != null) {
+            val resolvedFamId = target.familyId.ifBlank { "fam_${target.uid}" }
+            val resolvedFamName = target.familyName.ifBlank { "${target.fullName.ifBlank { "Church" }} Family" }
+            onJoinFamily(resolvedFamId, resolvedFamName, selectedRole)
+          }
+        },
+        enabled = target != null,
+        colors = ButtonDefaults.buttonColors(
+          containerColor = ClassicChurchBlue,
+          contentColor = TextWhite
+        ),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .testTag("confirm_join_family_button")
+      ) {
+        Text(
+          text = if (target != null) "Join as $selectedRole" else "Join Family",
+          color = TextWhite,
+          fontWeight = FontWeight.Bold
+        )
+      }
+    },
+    dismissButton = {
+      OutlinedButton(
+        onClick = onDismiss,
+        border = BorderStroke(1.dp, SoftBlueBorder),
+        colors = ButtonDefaults.outlinedButtonColors(
+          containerColor = SurfaceWhite,
+          contentColor = TextDeepNavy
+        ),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.heightIn(min = 48.dp)
+      ) {
+        Text("Cancel", color = TextDeepNavy, fontWeight = FontWeight.SemiBold)
+      }
+    }
+  )
+}
+

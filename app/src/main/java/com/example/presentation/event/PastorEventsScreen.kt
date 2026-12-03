@@ -149,7 +149,11 @@ fun PastorEventsScreen(
               val res = churchEventRepository.deleteEvent(target.eventId)
               deletingEvent = null
               res.onFailure { err ->
-                Toast.makeText(context, err.localizedMessage ?: "Failed to delete event", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                  context,
+                  com.example.core.util.FriendlyErrorMessage.from(err, "Failed to delete event. Please try again."),
+                  Toast.LENGTH_LONG
+                ).show()
               }
             }
           },

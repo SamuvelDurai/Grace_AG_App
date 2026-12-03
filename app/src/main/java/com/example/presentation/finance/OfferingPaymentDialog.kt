@@ -443,7 +443,7 @@ fun OfferingPaymentDialog(
             value = referenceText,
             onValueChange = { referenceText = it; paymentError = null },
             label = { Text("UPI / Bank Transaction Reference ID *", color = TextSlate) },
-            placeholder = { Text("e.g. 432198765432", color = TextSlate.copy(alpha = 0.6f)) },
+            placeholder = { Text("Enter 12-digit UTR or reference ID", color = TextSlate.copy(alpha = 0.6f)) },
             modifier = Modifier.fillMaxWidth().testTag("offering_reference_input"),
             shape = RoundedCornerShape(12.dp),
             colors = OutlinedTextFieldDefaults.colors(
@@ -530,7 +530,7 @@ fun OfferingPaymentDialog(
               res.onSuccess { tx ->
                 completedTransaction = tx
               }.onFailure { err ->
-                paymentError = err.localizedMessage ?: "Failed to submit offering. Please try again."
+                paymentError = com.example.core.util.FriendlyErrorMessage.from(err, "Failed to submit offering. Please try again.")
               }
             }
           },

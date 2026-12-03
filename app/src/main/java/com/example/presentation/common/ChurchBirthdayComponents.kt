@@ -69,6 +69,7 @@ import com.example.core.localization.LanguageManager
 import com.example.core.model.CelebrationType
 import com.example.core.model.ChurchCelebration
 import com.example.core.util.launchActivitySafely
+import com.example.core.util.toFriendlyMessage
 import com.example.data.pastoralcare.CelebrationRepository
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.ClassicChurchBlue
@@ -129,7 +130,11 @@ fun ChurchFamilyBirthdayWishesCard(
             ).show()
             wishTarget = null
           } else {
-            Toast.makeText(context, res.exceptionOrNull()?.message ?: "Could not send wish", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+              context,
+              res.exceptionOrNull().toFriendlyMessage("Could not send wish. Please try again."),
+              Toast.LENGTH_LONG
+            ).show()
           }
         }
       }
@@ -463,7 +468,11 @@ fun WeeklyBirthdayReminderCard(
             Toast.makeText(context, "Birthday/Celebration saved for $name", Toast.LENGTH_SHORT).show()
             showAddDialog = false
           } else {
-            Toast.makeText(context, res.exceptionOrNull()?.message ?: "Invalid date", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+              context,
+              res.exceptionOrNull().toFriendlyMessage("Please enter a valid date and try again."),
+              Toast.LENGTH_LONG
+            ).show()
           }
         }
       }
@@ -488,7 +497,11 @@ fun WeeklyBirthdayReminderCard(
             Toast.makeText(context, "Church blessing posted for ${target.memberName}!", Toast.LENGTH_SHORT).show()
             wishTarget = null
           } else {
-            Toast.makeText(context, res.exceptionOrNull()?.message ?: "Could not post wish", Toast.LENGTH_LONG).show()
+            Toast.makeText(
+              context,
+              res.exceptionOrNull().toFriendlyMessage("Could not post wish. Please try again."),
+              Toast.LENGTH_LONG
+            ).show()
           }
         }
       }
@@ -807,7 +820,7 @@ private fun AddChurchCelebrationDialog(
           value = name,
           onValueChange = { name = it },
           label = { Text(if (isTamil) "உறுப்பினர் பெயர்" else "Member / Couple Name") },
-          placeholder = { Text("e.g. Bro. Samuel Durai") },
+          placeholder = { Text(if (isTamil) "பெயரை உள்ளிடவும்" else "Enter member or couple name") },
           singleLine = true,
           modifier = Modifier
             .fillMaxWidth()
@@ -816,8 +829,8 @@ private fun AddChurchCelebrationDialog(
         OutlinedTextField(
           value = rawDate,
           onValueChange = { rawDate = it },
-          label = { Text(if (isTamil) "தேதி (எ.கா: 19 Nov அல்லது 19/11/1995)" else "Date (e.g. 19 Nov or 19/11/1995)") },
-          placeholder = { Text("19/11/1995") },
+          label = { Text(if (isTamil) "தேதி (DD/MM/YYYY அல்லது 19 Nov)" else "Date (DD/MM/YYYY or 19 Nov)") },
+          placeholder = { Text("DD/MM/YYYY") },
           singleLine = true,
           modifier = Modifier
             .fillMaxWidth()

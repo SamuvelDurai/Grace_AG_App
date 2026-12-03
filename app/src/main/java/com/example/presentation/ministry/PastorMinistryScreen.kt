@@ -83,6 +83,7 @@ import com.example.core.localization.LanguageManager
 import com.example.core.model.ChurchConfig
 import com.example.core.model.Sermon
 import com.example.core.model.UserProfile
+import com.example.data.admin.ChurchAdminRepository
 import com.example.presentation.common.PastorExclusiveSettingsTab
 import com.example.presentation.sermon.PublishSermonDialog
 import kotlinx.coroutines.launch
@@ -104,6 +105,7 @@ fun PastorMinistryScreen(
   languageManager: LanguageManager,
   onOpenProfile: () -> Unit,
   onNavigateToMembers: () -> Unit,
+  churchAdminRepository: ChurchAdminRepository? = null,
   initialTab: Int = 0,
   pastorName: String = "Senior Pastor",
   modifier: Modifier = Modifier
@@ -161,7 +163,11 @@ fun PastorMinistryScreen(
               val res = sermonRepository.deleteSermon(target.sermonId)
               deletingSermon = null
               res.onFailure { err ->
-                Toast.makeText(context, err.localizedMessage ?: "Failed to delete sermon", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                  context,
+                  com.example.core.util.FriendlyErrorMessage.from(err, "Failed to delete sermon. Please try again."),
+                  Toast.LENGTH_LONG
+                ).show()
               }
             }
           },
@@ -513,7 +519,8 @@ fun PastorMinistryScreen(
             onOpenCareAlerts = { selectedTab = 1 },
             onOpenPrayers = { selectedTab = 0 },
             onOpenDailyVerse = { selectedTab = 5 },
-            onOpenMembers = onNavigateToMembers
+            onOpenMembers = onNavigateToMembers,
+            churchAdminRepository = churchAdminRepository
           )
         }
       }

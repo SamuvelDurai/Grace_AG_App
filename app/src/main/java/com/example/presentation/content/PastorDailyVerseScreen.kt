@@ -62,6 +62,7 @@ import com.example.R
 import com.example.core.localization.LanguageManager
 import com.example.core.model.BibleVerse
 import com.example.core.model.DailyVerseConfig
+import com.example.core.util.toFriendlyMessage
 import com.example.data.content.BibleContentRepository
 import com.example.data.content.DailyVerseSource
 import com.example.ui.theme.ClassicChurchBlue
@@ -132,7 +133,7 @@ fun PastorDailyVerseManager(
               val res = bibleContentRepository.deleteVerse(target.verseId)
               deletingVerse = null
               res.onFailure { err ->
-                Toast.makeText(context, err.localizedMessage ?: "Failed to delete verse", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, err.toFriendlyMessage("Failed to delete verse. Please try again."), Toast.LENGTH_LONG).show()
               }
             }
           },
@@ -246,7 +247,7 @@ fun PastorDailyVerseManager(
                     }
                     Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                   }.onFailure { err ->
-                    Toast.makeText(context, err.localizedMessage ?: "Failed to update setting", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, err.toFriendlyMessage("Failed to update setting. Please try again."), Toast.LENGTH_LONG).show()
                   }
                 }
               },
@@ -519,7 +520,8 @@ fun PublishDailyVerseDialog(
         OutlinedTextField(
           value = reference,
           onValueChange = { reference = it },
-          label = { Text("Book & Verse (e.g. Psalm 23:1)", color = TextSlate) },
+          label = { Text("Book & Verse Reference", color = TextSlate) },
+          placeholder = { Text("Enter book, chapter, and verse", color = TextSlate.copy(alpha = 0.6f)) },
           modifier = Modifier
             .fillMaxWidth()
             .testTag("verse_reference_input"),
@@ -617,7 +619,7 @@ fun PublishDailyVerseDialog(
               Toast.makeText(context, "Daily Bible verse published to congregation", Toast.LENGTH_SHORT).show()
               onDismiss()
             }.onFailure { err ->
-              Toast.makeText(context, err.localizedMessage ?: "Failed to publish verse", Toast.LENGTH_LONG).show()
+              Toast.makeText(context, err.toFriendlyMessage("Failed to publish verse. Please try again."), Toast.LENGTH_LONG).show()
             }
           }
         },

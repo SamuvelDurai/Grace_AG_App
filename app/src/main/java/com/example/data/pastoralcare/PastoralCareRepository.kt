@@ -30,8 +30,8 @@ class PastoralCareRepository(private val db: FirebaseFirestore) {
     PastoralCareAlert(
       alertId = "pca_001",
       churchId = "church_main",
-      memberUid = "u_samuel",
-      memberName = "Bro. Samuel Durai",
+      memberUid = "u_david",
+      memberName = "Bro. David Thomas",
       memberPhone = "+91 98765 43210",
       membershipId = "GAG-2026-0001",
       careType = PastoralCareType.BIRTHDAY,

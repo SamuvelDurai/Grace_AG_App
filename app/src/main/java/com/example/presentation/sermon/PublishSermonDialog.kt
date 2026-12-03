@@ -88,7 +88,7 @@ fun PublishSermonDialog(
           value = titleEn,
           onValueChange = { titleEn = it },
           label = { Text("Sermon Title (English) *", color = TextSlate) },
-          placeholder = { Text("e.g. Walking in Divine Faith", color = TextMuted) },
+          placeholder = { Text("Enter sermon title", color = TextMuted) },
           singleLine = true,
           modifier = Modifier
             .fillMaxWidth()
@@ -101,7 +101,7 @@ fun PublishSermonDialog(
           value = titleTa,
           onValueChange = { titleTa = it },
           label = { Text("Sermon Title (தமிழ்)", color = TextSlate) },
-          placeholder = { Text("உ.ம். விசுவாசத்தில் நடப்போம்", color = TextMuted) },
+          placeholder = { Text("பிரசங்கத் தலைப்பை உள்ளிடவும்", color = TextMuted) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(12.dp),
@@ -112,7 +112,7 @@ fun PublishSermonDialog(
           value = speakerName,
           onValueChange = { speakerName = it },
           label = { Text("Preacher / Speaker *", color = TextSlate) },
-          placeholder = { Text("e.g. Rev. Dr. Stephen Paul", color = TextMuted) },
+          placeholder = { Text("Enter speaker name", color = TextMuted) },
           singleLine = true,
           modifier = Modifier
             .fillMaxWidth()
@@ -125,7 +125,7 @@ fun PublishSermonDialog(
           value = scriptureRef,
           onValueChange = { scriptureRef = it },
           label = { Text("Scripture Reference", color = TextSlate) },
-          placeholder = { Text("e.g. Hebrews 11:1-6", color = TextMuted) },
+          placeholder = { Text("Enter book, chapter, and verses", color = TextMuted) },
           singleLine = true,
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(12.dp),

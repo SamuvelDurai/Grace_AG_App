@@ -16,6 +16,7 @@ import com.example.data.user.UserRepository
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.PhoneAuthProvider
 import com.example.core.util.ChurchIdGenerator
+import com.example.core.util.toFriendlyMessage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -231,7 +232,7 @@ class AuthViewModel(
       result.onSuccess { user ->
         loadUserProfile(user)
       }.onFailure { e ->
-        authActionError.value = e.localizedMessage ?: "Invalid email or password. Please check your credentials."
+        authActionError.value = e.toFriendlyMessage("Invalid email or password. Please check your credentials.")
       }
     }
   }
@@ -258,7 +259,7 @@ class AuthViewModel(
       result.onSuccess { user ->
         loadUserProfile(user)
       }.onFailure { e ->
-        authActionError.value = e.localizedMessage ?: "Unable to create account with this email."
+        authActionError.value = e.toFriendlyMessage("Unable to create account with this email.")
       }
     }
   }
@@ -277,7 +278,7 @@ class AuthViewModel(
       result.onSuccess {
         authInfoMessage.value = "Password reset link sent to $cleanEmail"
       }.onFailure { e ->
-        authActionError.value = e.localizedMessage ?: "Could not send password reset email."
+        authActionError.value = e.toFriendlyMessage("Could not send password reset email. Please try again.")
       }
     }
   }
@@ -291,11 +292,7 @@ class AuthViewModel(
       result.onSuccess { user ->
         loadUserProfile(user)
       }.onFailure { e ->
-        val errMsg = if (e is androidx.credentials.exceptions.GetCredentialCancellationException) {
-          "Google Sign-In was cancelled."
-        } else {
-          e.localizedMessage ?: "Google Sign-In failed"
-        }
+        val errMsg = e.toFriendlyMessage("Google Sign-In could not be completed. Please try again.")
         authActionError.value = errMsg
         _uiState.value = AuthUiState.Unauthenticated(errMsg)
       }
@@ -333,7 +330,7 @@ class AuthViewModel(
           result.onSuccess { user ->
             loadUserProfile(user)
           }.onFailure { e ->
-            phoneError.value = e.localizedMessage ?: "Verification failed"
+            phoneError.value = e.toFriendlyMessage("Phone verification failed. Please try again.")
           }
         }
       },
@@ -386,9 +383,16 @@ class AuthViewModel(
         loadUserProfile(user)
         onSuccess()
       }.onFailure { e ->
-        onError(e.localizedMessage ?: "Invalid verification code. Please check and try again.")
+        onError(e.toFriendlyMessage("Invalid verification code. Please check and try again."))
       }
     }
+  }
+
+  suspend fun lookupFamilyHeadByIdOrPhone(
+    query: String,
+    churchId: String = "church_main"
+  ): Result<BelieverMember?> {
+    return memberRepository.lookupBelieverByIdOrPhone(query, churchId)
   }
 
   fun registerNewBeliever(
@@ -409,6 +413,10 @@ class AuthViewModel(
     familyMembers: List<com.example.core.model.FamilyMemberEntry> = emptyList(),
     ministryGroup: String = "",
     profilePhotoUrl: String = "",
+    familySetupMode: String = "INDIVIDUAL",
+    joinTargetFamilyId: String = "",
+    joinTargetFamilyName: String = "",
+    joinRelationshipRole: String = "Family Member",
     onComplete: () -> Unit
   ) {
     val firebaseUser = authRepository.currentUser ?: return
@@ -422,8 +430,29 @@ class AuthViewModel(
       current?.email?.ifBlank { null } ?: (firebaseUser.email ?: "")
     }
     val churchId = current?.churchId?.ifBlank { null } ?: "church_main"
-    val resolvedFamilyId = current?.familyId?.ifBlank { null } ?: "fam_${firebaseUser.uid}"
-    val resolvedFamilyName = familyName.trim().ifBlank { "${fullName.trim()} Family" }
+
+    val effectiveMode = when {
+      familySetupMode == "JOIN_EXISTING" && joinTargetFamilyId.isNotBlank() -> "JOIN_EXISTING"
+      familySetupMode == "CREATE_HEAD" || familyMembers.isNotEmpty() || familyName.isNotBlank() -> "CREATE_HEAD"
+      else -> "INDIVIDUAL"
+    }
+
+    val resolvedFamilyId = when (effectiveMode) {
+      "JOIN_EXISTING" -> joinTargetFamilyId.trim()
+      "CREATE_HEAD" -> current?.familyId?.ifBlank { null } ?: "fam_${firebaseUser.uid}"
+      else -> ""
+    }
+    val resolvedFamilyName = when (effectiveMode) {
+      "JOIN_EXISTING" -> joinTargetFamilyName.trim().ifBlank { "Church Family" }
+      "CREATE_HEAD" -> familyName.trim().ifBlank { "${fullName.trim()} Family" }
+      else -> ""
+    }
+    val resolvedFamilyRole = when (effectiveMode) {
+      "JOIN_EXISTING" -> "FAMILY_MEMBER"
+      "CREATE_HEAD" -> "FAMILY_HEAD"
+      else -> "INDIVIDUAL"
+    }
+    val effectiveDependents = if (effectiveMode == "CREATE_HEAD") familyMembers else emptyList()
     val resolvedPhotoUrl = com.example.core.util.ProfilePhotoHelper.resolvePhotoUrl(
       profilePhotoUrl,
       current?.photoUrl,
@@ -463,7 +492,7 @@ class AuthViewModel(
           churchId = churchId,
           familyId = resolvedFamilyId,
           familyName = resolvedFamilyName,
-          familyMembers = familyMembers,
+          familyMembers = effectiveDependents,
           profilePhotoUrl = resolvedPhotoUrl
         ).getOrThrow()
 
@@ -485,8 +514,8 @@ class AuthViewModel(
           spouseName = spouseName.trim(),
           familyId = resolvedFamilyId,
           familyName = resolvedFamilyName,
-          familyRole = "FAMILY_HEAD",
-          familyMembers = familyMembers,
+          familyRole = resolvedFamilyRole,
+          familyMembers = effectiveDependents,
           churchJoiningDate = "Today",
           membershipStatus = if (updatedProfile.status == AccountStatus.APPROVED) "ACTIVE" else "PENDING",
           baptismStatus = baptismStatus.ifBlank { "NOT_BAPTIZED" },
@@ -498,12 +527,22 @@ class AuthViewModel(
         )
         memberRepository.saveMemberProfile(memberRecord).getOrThrow()
 
+        if (effectiveMode == "JOIN_EXISTING" && resolvedFamilyId.isNotBlank()) {
+          // Join the target household as a non-head member; if the head hasn't created a family doc yet,
+          // keep the pending familyId on the application/believer record for Pastor review.
+          memberRepository.familyRepository.joinExistingFamily(
+            targetFamilyId = resolvedFamilyId,
+            joiningMember = memberRecord,
+            relationshipRole = joinRelationshipRole
+          )
+        }
+
         applyAuthenticatedProfile(updatedProfile)
         isSubmittingRegistration.value = false
         onComplete()
       } catch (e: Exception) {
         isSubmittingRegistration.value = false
-        registrationError.value = e.localizedMessage ?: "Failed to save your details. Please try again."
+        registrationError.value = e.toFriendlyMessage("Failed to save your details. Please try again.")
       }
     }
   }

@@ -111,7 +111,7 @@ fun PastoralPrayerResponseDialog(
           value = pastoralNote,
           onValueChange = { pastoralNote = it },
           label = { Text("Private Encouragement / Pastoral Note", color = TextSlate) },
-          placeholder = { Text("e.g. Prayed with the intercessory team; holding you in prayer.", color = TextMuted) },
+          placeholder = { Text("Write a brief pastoral note or encouragement", color = TextMuted) },
           minLines = 3,
           modifier = Modifier.fillMaxWidth(),
           shape = RoundedCornerShape(12.dp),

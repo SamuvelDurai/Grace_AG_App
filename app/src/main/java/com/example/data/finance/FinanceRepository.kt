@@ -41,9 +41,9 @@ class FinanceRepository(private val db: FirebaseFirestore) {
       subscriptionId = "sub_fam_local_member_1_2026_11",
       uid = "local_member_1",
       familyId = "fam_local_member_1",
-      familyName = "Samuel Durai Family",
+      familyName = "David Thomas Family",
       familyMemberCount = 3,
-      memberName = "Samuel Durai",
+      memberName = "David Thomas",
       membershipId = "GAG-2026-0001",
       monthYear = currentMonthYearLabel(),
       amountDue = 500.0,
@@ -52,7 +52,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
       dueDate = "10 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}",
       paidDate = "05 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}",
       paidByUid = "local_member_1",
-      paidByName = "Samuel Durai",
+      paidByName = "David Thomas",
       paymentMethod = PaymentMethod.UPI_ONLINE.name,
       receiptNumber = "REC-SUB-202611-0001"
     )
@@ -62,7 +62,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
     OfferingTransaction(
       transactionId = "tx_1",
       uid = "local_member_1",
-      donorName = "Samuel Durai",
+      donorName = "David Thomas",
       membershipId = "GAG-2026-0001",
       category = OfferingCategory.TITHE,
       amount = 3500.0,
@@ -220,16 +220,51 @@ class FinanceRepository(private val db: FirebaseFirestore) {
     }
     if (activeMembers.isEmpty()) return@runCatching 0
 
-    val families = activeMembers.groupBy { it.effectiveFamilyId() }
+    // Resolve authoritative household mapping from /families so members linked into a shared family
+    // NEVER receive a duplicate individual monthly bill even if their profile hasn't re-synced yet.
+    val familyDocs = if (auth.currentUser != null) {
+      runCatching {
+        db.collection("families")
+          .whereEqualTo("churchId", churchId)
+          .limit(250)
+          .get()
+          .await()
+          .documents
+          .mapNotNull { doc ->
+            doc.toObject(com.example.core.model.Family::class.java)?.let {
+              if (it.familyId.isBlank()) it.copy(familyId = doc.id) else it
+            }
+          }
+      }.getOrDefault(emptyList())
+    } else {
+      emptyList()
+    }
+
+    val familiesByDocId = familyDocs.associateBy { it.familyId }
+    val families = activeMembers.groupBy { member ->
+      val resolvedFam = if (familyDocs.isNotEmpty() && member.uid.isNotBlank()) {
+        FamilyRepository.resolveBestFamilyForMember(familyDocs, member.uid, member.familyId)
+      } else {
+        null
+      }
+      resolvedFam?.familyId?.ifBlank { null } ?: member.effectiveFamilyId()
+    }
     val dueText = "10 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}"
     var createdCount = 0
 
     for ((familyId, familyAccounts) in families) {
       if (familyId.isBlank()) continue
-      val head = familyAccounts.firstOrNull { it.familyRole == "FAMILY_HEAD" } ?: familyAccounts.first()
-      val totalPersons = maxOf(familyAccounts.size, head.totalFamilyMembersCount())
+      val famDoc = familiesByDocId[familyId]
+      val head = famDoc?.headUid?.takeIf { it.isNotBlank() }?.let { hUid ->
+        familyAccounts.firstOrNull { it.uid == hUid }
+      } ?: familyAccounts.firstOrNull { it.familyRole == "FAMILY_HEAD" } ?: familyAccounts.first()
+      val totalPersons = maxOf(
+        familyAccounts.size,
+        famDoc?.totalHouseholdCount() ?: 0,
+        head.totalFamilyMembersCount()
+      )
       val docId = subscriptionDocId(familyId, monthKey)
-      val famName = head.effectiveFamilyName()
+      val famName = famDoc?.resolvedFamilyName()?.ifBlank { null } ?: head.effectiveFamilyName()
 
       if (auth.currentUser == null) {
         val existsInMem = defaultSubscriptions.any {

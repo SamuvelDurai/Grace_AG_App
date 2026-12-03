@@ -56,6 +56,9 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -150,8 +153,10 @@ import com.example.presentation.fellowship.FellowshipScreen
 import com.example.presentation.finance.OfferingPaymentDialog
 import com.example.presentation.member.BelieverProfileDetailScreen
 import com.example.presentation.member.ConnectFamilyMemberDialog
+import com.example.presentation.common.ChurchLogoImage
 import com.example.presentation.member.DigitalMembershipCardDialog
 import com.example.presentation.member.EditFamilyMemberRoleDialog
+import com.example.presentation.member.JoinExistingFamilyDialog
 import com.example.presentation.pastoralcare.RequestPastoralVisitDialog
 import com.example.presentation.prayer.PrayerRequestDialog
 import com.example.ui.theme.AccentAmber
@@ -230,14 +235,15 @@ fun BelieverDashboardScreen(
     profilePhotoUrl = userProfile.photoUrl,
     phoneNumber = userProfile.phoneNumber,
     email = userProfile.email,
-    familyId = userProfile.effectiveFamilyId(),
-    familyName = "${userProfile.displayName.ifBlank { "Church Member" }} Family",
+    familyId = userProfile.familyId,
+    familyName = "",
+    familyRole = if (userProfile.familyId.isBlank()) "INDIVIDUAL" else "FAMILY_HEAD",
     membershipStatus = userProfile.status.name,
     verificationToken = com.example.core.util.ChurchIdGenerator.verificationTokenFor(userProfile.membershipId)
   )
 
   val observedFamily by memberRepository.familyRepository
-    .observeFamilyForMember(userProfile.uid, baseMember.effectiveFamilyId())
+    .observeFamilyForMember(userProfile.uid, baseMember.familyId)
     .collectAsState(initial = null)
 
   LaunchedEffect(observedMember?.uid, observedMember?.membershipId, observedMember?.profilePhotoUrl) {
@@ -246,14 +252,16 @@ fun BelieverDashboardScreen(
     }
   }
 
-  LaunchedEffect(observedFamily?.familyId, baseMember.familyId, observedFamily?.headUid) {
+  LaunchedEffect(observedFamily?.familyId, baseMember.familyId, observedFamily?.headUid, baseMember.familyRole) {
     val fam = observedFamily ?: return@LaunchedEffect
-    if (fam.familyId.isNotBlank() && fam.familyId != baseMember.familyId) {
+    val expectedIsHead = fam.headUid.isBlank() || fam.headUid == userProfile.uid
+    val expectedRole = if (expectedIsHead) "FAMILY_HEAD" else "FAMILY_MEMBER"
+    if (fam.familyId.isNotBlank() && (fam.familyId != baseMember.familyId || baseMember.familyRole != expectedRole)) {
       memberRepository.adoptLinkedFamilyForMember(
         member = baseMember,
         targetFamilyId = fam.familyId,
         targetFamilyName = fam.resolvedFamilyName(),
-        isHead = fam.headUid == userProfile.uid
+        isHead = expectedIsHead
       )
     }
   }
@@ -262,12 +270,15 @@ fun BelieverDashboardScreen(
     val fam = observedFamily!!
     baseMember.copy(
       profilePhotoUrl = baseMember.profilePhotoUrl.ifBlank { userProfile.photoUrl },
-      familyId = fam.familyId.ifBlank { baseMember.effectiveFamilyId() },
+      familyId = fam.familyId.ifBlank { baseMember.familyId },
       familyName = fam.resolvedFamilyName(),
       familyRole = if (fam.headUid.isBlank() || fam.headUid == userProfile.uid) "FAMILY_HEAD" else "FAMILY_MEMBER"
     )
   } else {
-    baseMember.copy(profilePhotoUrl = baseMember.profilePhotoUrl.ifBlank { userProfile.photoUrl })
+    baseMember.copy(
+      profilePhotoUrl = baseMember.profilePhotoUrl.ifBlank { userProfile.photoUrl },
+      familyRole = if (baseMember.familyId.isBlank()) "INDIVIDUAL" else baseMember.familyRole
+    )
   }
 
   if (isEditingProfile) {
@@ -276,7 +287,9 @@ fun BelieverDashboardScreen(
       member = effectiveMember,
       memberRepository = memberRepository,
       onNavigateBack = { isEditingProfile = false },
-      onPhotoUpdated = { viewModel.refreshProfile() }
+      onPhotoUpdated = { viewModel.refreshProfile() },
+      churchName = churchConfig.name,
+      churchLogoUrl = churchConfig.logoUrl
     )
     return
   }
@@ -285,7 +298,8 @@ fun BelieverDashboardScreen(
     DigitalMembershipCardDialog(
       member = effectiveMember,
       onDismiss = { showDigitalCard = false },
-      churchName = churchConfig.name
+      churchName = churchConfig.name,
+      churchLogoUrl = churchConfig.logoUrl
     )
   }
 
@@ -392,8 +406,8 @@ fun BelieverDashboardScreen(
                   .background(SoftBlueContainer),
                 contentAlignment = Alignment.Center
               ) {
-                Image(
-                  painter = painterResource(id = R.drawable.ic_church_logo),
+                ChurchLogoImage(
+                  logoUrl = churchConfig.logoUrl,
                   contentDescription = null,
                   modifier = Modifier
                     .size(28.dp)
@@ -1575,7 +1589,7 @@ private fun BelieverEventsTab(
                         res.onFailure { err ->
                           android.widget.Toast.makeText(
                             eventContext,
-                            err.localizedMessage ?: "Unable to update RSVP",
+                            com.example.core.util.FriendlyErrorMessage.from(err, "Unable to update RSVP. Please try again."),
                             android.widget.Toast.LENGTH_SHORT
                           ).show()
                         }
@@ -1701,72 +1715,163 @@ private fun BelieverProfileTab(
 ) {
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
-  val familyId = observedFamily?.familyId?.ifBlank { member.effectiveFamilyId() }
-    ?: member.effectiveFamilyId().ifBlank { userProfile.effectiveFamilyId() }
-  val familyName = observedFamily?.resolvedFamilyName() ?: member.effectiveFamilyName()
-  val isHouseholdHead = observedFamily == null ||
-    observedFamily.headUid.isBlank() ||
-    observedFamily.headUid == userProfile.uid
+  val hasRealFamily = observedFamily != null
+  val familyId = observedFamily?.familyId?.ifBlank { member.familyId } ?: member.familyId
+  val startHouseholdFamilyId = familyId.ifBlank { "fam_${userProfile.uid}" }
+  val familyName = observedFamily?.resolvedFamilyName()
+    ?: member.familyName.ifBlank { "${member.fullName.ifBlank { "Member" }} Family" }
+  val isHouseholdHead = observedFamily != null && (
+    observedFamily.headUid.isBlank() || observedFamily.headUid == userProfile.uid
+  )
+  val isJoinedMember = observedFamily != null &&
+    observedFamily.headUid.isNotBlank() &&
+    observedFamily.headUid != userProfile.uid
   val householdRosterEntries = remember(observedFamily, member.familyMembers) {
     val headId = observedFamily?.headUid.orEmpty()
-    val rawList = observedFamily?.dependentMembers ?: member.familyMembers
+    val rawList = observedFamily?.dependentMembers ?: emptyList()
     rawList.filterNot { it.linkedUid.isNotBlank() && it.linkedUid == headId }
   }
-  val householdMembersCount = observedFamily?.totalHouseholdCount() ?: member.totalFamilyMembersCount()
+  val householdMembersCount = observedFamily?.totalHouseholdCount() ?: 1
+  val isSoloHead = isHouseholdHead && householdMembersCount <= 1
 
-  val subscriptions by financeRepository.observeUserSubscriptions(userProfile.uid, familyId).collectAsState(initial = emptyList())
+  val subscriptions by financeRepository.observeUserSubscriptions(userProfile.uid, startHouseholdFamilyId).collectAsState(initial = emptyList())
   val myOfferings by financeRepository.observeUserOfferings(userProfile.uid).collectAsState(initial = emptyList())
   val currentMonthLabel = financeRepository.currentMonthYearLabel()
-  val mySub = subscriptions.firstOrNull { it.familyId == familyId && it.monthYear == currentMonthLabel }
-    ?: subscriptions.firstOrNull { it.familyId == familyId }
+  val mySub = subscriptions.firstOrNull { it.familyId == startHouseholdFamilyId && it.monthYear == currentMonthLabel }
+    ?: subscriptions.firstOrNull { it.familyId == startHouseholdFamilyId }
     ?: subscriptions.firstOrNull { it.uid == userProfile.uid }
   val churchConfig by churchAdminRepository.observeChurchConfig(userProfile.churchId.ifBlank { "church_main" })
     .collectAsState(initial = ChurchConfig())
 
   var showConnectFamilyDialog by remember { mutableStateOf(false) }
+  var showJoinFamilyDialog by remember { mutableStateOf(false) }
+  var showLeaveFamilyConfirm by remember { mutableStateOf(false) }
   var editingRoleEntry by remember { mutableStateOf<FamilyMemberEntry?>(null) }
   var selectedPaymentMethod by remember { mutableStateOf(PaymentMethod.UPI_ONLINE) }
   var subscriptionReference by remember { mutableStateOf("") }
   var isPayingSubscription by remember { mutableStateOf(false) }
   var subscriptionError by remember { mutableStateOf<String?>(null) }
 
+  if (showJoinFamilyDialog) {
+    JoinExistingFamilyDialog(
+      currentUid = userProfile.uid,
+      churchId = userProfile.churchId.ifBlank { "church_main" },
+      memberRepository = memberRepository,
+      onDismiss = { showJoinFamilyDialog = false },
+      onJoinFamily = { targetFamId, targetFamName, role ->
+        coroutineScope.launch {
+          val res = memberRepository.familyRepository.joinExistingFamily(
+            targetFamilyId = targetFamId,
+            joiningMember = member,
+            relationshipRole = role
+          )
+          showJoinFamilyDialog = false
+          res.onSuccess {
+            viewModel.refreshProfile()
+            Toast.makeText(context, "Joined $targetFamName as $role!", Toast.LENGTH_SHORT).show()
+          }.onFailure { err ->
+            Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Unable to join family. Please try again."), Toast.LENGTH_LONG).show()
+          }
+        }
+      }
+    )
+  }
+
+  if (showLeaveFamilyConfirm && hasRealFamily) {
+    AlertDialog(
+      onDismissRequest = { showLeaveFamilyConfirm = false },
+      containerColor = SurfaceWhite,
+      title = {
+        Text(
+          text = "Leave $familyName?",
+          style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = TextDeepNavy)
+        )
+      },
+      text = {
+        Text(
+          text = "You will be disconnected from this church household and switched to Individual status. You can join another family or start your own household anytime.",
+          style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            coroutineScope.launch {
+              val res = memberRepository.familyRepository.leaveFamily(familyId, member)
+              showLeaveFamilyConfirm = false
+              res.onSuccess {
+                viewModel.refreshProfile()
+                Toast.makeText(context, "You left $familyName.", Toast.LENGTH_SHORT).show()
+              }.onFailure { err ->
+                Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Unable to leave family. Please try again."), Toast.LENGTH_LONG).show()
+              }
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = TextWhite),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+          Text("Leave Family", color = TextWhite, fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        OutlinedButton(
+          onClick = { showLeaveFamilyConfirm = false },
+          border = BorderStroke(1.dp, SoftBlueBorder),
+          colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceWhite, contentColor = TextDeepNavy),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+          Text("Cancel", color = TextDeepNavy, fontWeight = FontWeight.SemiBold)
+        }
+      }
+    )
+  }
+
   if (showConnectFamilyDialog) {
     ConnectFamilyMemberDialog(
       churchId = userProfile.churchId.ifBlank { "church_main" },
       memberRepository = memberRepository,
       existingLinkedUids = ((observedFamily?.linkedMemberUids ?: emptyList()) + userProfile.uid).distinct(),
-      allowHeadAssignment = isHouseholdHead,
+      allowHeadAssignment = !isJoinedMember,
       onDismiss = { showConnectFamilyDialog = false },
       onConnectBeliever = { targetMember, role, makeHead ->
         coroutineScope.launch {
           val connectResult = memberRepository.familyRepository.connectBelieverToFamily(
-            familyId = familyId,
+            familyId = startHouseholdFamilyId,
             targetMember = targetMember,
             relationshipRole = role,
             makeHead = makeHead,
-            defaultHeadMember = member
+            defaultHeadMember = member.copy(
+              familyId = startHouseholdFamilyId,
+              familyName = familyName,
+              familyRole = "FAMILY_HEAD"
+            )
           )
           showConnectFamilyDialog = false
           connectResult.onSuccess {
+            viewModel.refreshProfile()
             Toast.makeText(context, "${targetMember.fullName} connected as $role!", Toast.LENGTH_SHORT).show()
           }.onFailure { err ->
-            Toast.makeText(context, err.localizedMessage ?: "Failed to connect believer", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to connect believer. Please try again."), Toast.LENGTH_LONG).show()
           }
         }
       },
       onAddManualDependent = { newEntry ->
         val updatedMember = member.copy(
-          familyId = familyId,
+          familyId = startHouseholdFamilyId,
           familyName = familyName,
-          familyMembers = member.familyMembers + newEntry
+          familyRole = "FAMILY_HEAD",
+          familyMembers = householdRosterEntries + newEntry
         )
         coroutineScope.launch {
           val saveResult = memberRepository.saveMemberProfile(updatedMember)
           showConnectFamilyDialog = false
           saveResult.onSuccess {
+            viewModel.refreshProfile()
             Toast.makeText(context, "${newEntry.name} added to family!", Toast.LENGTH_SHORT).show()
           }.onFailure { err ->
-            Toast.makeText(context, err.localizedMessage ?: "Failed to add family member", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to add family member. Please try again."), Toast.LENGTH_LONG).show()
           }
         }
       }
@@ -1782,7 +1887,7 @@ private fun BelieverProfileTab(
         val entry = editingRoleEntry!!
         coroutineScope.launch {
           val res = memberRepository.familyRepository.updateMemberRoleInFamily(
-            familyId = familyId,
+            familyId = startHouseholdFamilyId,
             entryIdOrUid = entry.id,
             newRole = newRole,
             promoteToHead = promoteToHead
@@ -1791,7 +1896,7 @@ private fun BelieverProfileTab(
           res.onSuccess {
             Toast.makeText(context, "${entry.name}'s role updated to $newRole", Toast.LENGTH_SHORT).show()
           }.onFailure { err ->
-            Toast.makeText(context, err.localizedMessage ?: "Failed to update role", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to update role. Please try again."), Toast.LENGTH_LONG).show()
           }
         }
       }
@@ -1810,7 +1915,7 @@ private fun BelieverProfileTab(
           badgeText = stringResource(id = R.string.nav_profile),
           badgeIcon = Icons.Default.Badge,
           title = member.fullName.ifBlank { userProfile.displayName.ifBlank { "Church Member" } },
-          subtitle = "$familyName • ${member.membershipId}",
+          subtitle = if (hasRealFamily) "$familyName • ${member.membershipId}" else "Individual Member • ${member.membershipId}",
           height = 148.dp,
           contentDescription = stringResource(id = R.string.nav_profile),
           trailingContent = {
@@ -1950,9 +2055,13 @@ private fun BelieverProfileTab(
                   )
                 )
                 Text(
-                  text = familyName,
+                  text = when {
+                    !hasRealFamily -> "Not linked to a household yet"
+                    isSoloHead -> "$familyName (Solo)"
+                    else -> familyName
+                  },
                   style = MaterialTheme.typography.bodySmall.copy(
-                    color = ClassicChurchBlue,
+                    color = if (hasRealFamily) ClassicChurchBlue else TextSlate,
                     fontWeight = FontWeight.SemiBold
                   )
                 )
@@ -1960,12 +2069,16 @@ private fun BelieverProfileTab(
             }
             Surface(
               shape = RoundedCornerShape(8.dp),
-              color = SoftBlueContainer
+              color = if (hasRealFamily) SoftBlueContainer else CleanBackground
             ) {
               Text(
-                text = "$householdMembersCount Members",
+                text = when {
+                  !hasRealFamily -> "Individual"
+                  isSoloHead -> "1 Member (Solo)"
+                  else -> "$householdMembersCount Members"
+                },
                 style = MaterialTheme.typography.labelSmall.copy(
-                  color = ClassicChurchBlue,
+                  color = if (hasRealFamily) ClassicChurchBlue else TextSlate,
                   fontWeight = FontWeight.Bold
                 ),
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1973,178 +2086,51 @@ private fun BelieverProfileTab(
             }
           }
 
-          Surface(
-            shape = RoundedCornerShape(8.dp),
-            color = CleanBackground,
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Text(
-              text = "Family ID: $familyId • 1 Monthly Subscription covers all family members",
-              style = MaterialTheme.typography.labelSmall.copy(color = TextSlate),
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-            )
-          }
-
-          // Household Head Row
-          val headDisplayName = observedFamily?.headName?.ifBlank { member.fullName } ?: member.fullName
-          val headIsMe = observedFamily == null || observedFamily.headUid.isBlank() || observedFamily.headUid == userProfile.uid
-          Surface(
-            shape = RoundedCornerShape(10.dp),
-            color = SoftBlueContainer.copy(alpha = 0.55f),
-            border = BorderStroke(1.dp, SoftBlueBorder),
-            modifier = Modifier.fillMaxWidth()
-          ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-              verticalAlignment = Alignment.CenterVertically
+          if (!hasRealFamily) {
+            // STATE 1: Individual Believer — NOT forced to be a Household Head!
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = CleanBackground,
+              border = BorderStroke(1.dp, SoftBlueBorder),
+              modifier = Modifier.fillMaxWidth()
             ) {
-              MemberAvatar(
-                photoUrl = if (headIsMe) member.profilePhotoUrl else "",
-                displayName = headDisplayName,
-                size = 36.dp
-              )
-              Spacer(modifier = Modifier.width(10.dp))
-              Column(modifier = Modifier.weight(1f)) {
+              Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                  text = if (headIsMe) "$headDisplayName (You)" else headDisplayName,
-                  style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = TextDeepNavy
-                  )
+                  text = "Individual Believer Account",
+                  style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold, color = TextDeepNavy)
                 )
                 Text(
-                  text = if (headIsMe) "Household Head • Can connect & assign roles" else "Household Head",
-                  style = MaterialTheme.typography.labelSmall.copy(color = ClassicChurchBlue)
+                  text = "Join your spouse's or parent's existing church family using their Membership ID or mobile number, or start a new household if you are the Family Head.",
+                  style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
                 )
-              }
-              Surface(shape = RoundedCornerShape(6.dp), color = ClassicChurchBlue) {
-                Row(
-                  verticalAlignment = Alignment.CenterVertically,
-                  modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                ) {
-                  Icon(
-                    imageVector = Icons.Default.Star,
-                    contentDescription = null,
-                    tint = TextWhite,
-                    modifier = Modifier.size(12.dp)
-                  )
-                  Spacer(modifier = Modifier.width(3.dp))
-                  Text(
-                    text = "HEAD",
-                    color = TextWhite,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp
-                  )
-                }
               }
             }
-          }
 
-          if (householdRosterEntries.isEmpty()) {
-            Text(
-              text = "Connect registered believer accounts (Father, Mother, Spouse, Children) or add dependents under one family record.",
-              style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
-            )
-          } else {
-            householdRosterEntries.forEach { entry ->
-              val isSelfEntry = entry.linkedUid.isNotBlank() && entry.linkedUid == userProfile.uid
-              val entryPhoto = if (isSelfEntry) member.profilePhotoUrl.ifBlank { entry.profilePhotoUrl } else entry.profilePhotoUrl
-              Surface(
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              Button(
+                onClick = { showJoinFamilyDialog = true },
                 shape = RoundedCornerShape(10.dp),
-                color = CleanBackground,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = ClassicChurchBlue,
+                  contentColor = TextWhite
+                ),
                 modifier = Modifier
-                  .fillMaxWidth()
-                  .testTag("family_member_row_${entry.id}")
+                  .weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("profile_join_family_button")
               ) {
-                Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                  verticalAlignment = Alignment.CenterVertically
-                ) {
-                  MemberAvatar(
-                    photoUrl = entryPhoto,
-                    displayName = entry.name,
-                    size = 36.dp
-                  )
-                  Spacer(modifier = Modifier.width(10.dp))
-                  Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                      text = if (isSelfEntry) "${entry.name} (You)" else entry.name,
-                      style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = TextDeepNavy
-                      )
-                    )
-                    val info = listOfNotNull(
-                      entry.relationship.takeIf { it.isNotBlank() },
-                      entry.gender.takeIf { it.isNotBlank() },
-                      entry.membershipId.takeIf { it.isNotBlank() }
-                    ).joinToString(" • ")
-                    if (info.isNotBlank()) {
-                      Text(info, style = MaterialTheme.typography.labelSmall.copy(color = TextSlate))
-                    }
-                  }
-                  if (isHouseholdHead) {
-                    IconButton(
-                      onClick = { editingRoleEntry = entry },
-                      modifier = Modifier.size(48.dp)
-                    ) {
-                      Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = "Edit Role for ${entry.name}",
-                        tint = ClassicChurchBlue,
-                        modifier = Modifier.size(18.dp)
-                      )
-                    }
-                    IconButton(
-                      onClick = {
-                        coroutineScope.launch {
-                          val res = memberRepository.familyRepository.removeDependentMember(familyId, entry.id)
-                          res.onSuccess {
-                            Toast.makeText(context, "${entry.name} removed from family", Toast.LENGTH_SHORT).show()
-                          }.onFailure { err ->
-                            Toast.makeText(context, err.localizedMessage ?: "Failed to remove member", Toast.LENGTH_SHORT).show()
-                          }
-                        }
-                      },
-                      modifier = Modifier.size(48.dp)
-                    ) {
-                      Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "Remove ${entry.name}",
-                        tint = ErrorRed,
-                        modifier = Modifier.size(18.dp)
-                      )
-                    }
-                  } else {
-                    Surface(
-                      shape = RoundedCornerShape(6.dp),
-                      color = SoftBlueContainer
-                    ) {
-                      Text(
-                        text = entry.relationship.ifBlank { "Member" },
-                        style = MaterialTheme.typography.labelSmall.copy(
-                          color = ClassicChurchBlue,
-                          fontWeight = FontWeight.Bold,
-                          fontSize = 10.sp
-                        ),
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                      )
-                    }
-                  }
-                }
+                Icon(
+                  imageVector = Icons.Default.GroupAdd,
+                  contentDescription = null,
+                  tint = TextWhite,
+                  modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Join Family", color = TextWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
               }
-            }
-          }
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            if (isHouseholdHead) {
               OutlinedButton(
                 onClick = { showConnectFamilyDialog = true },
                 shape = RoundedCornerShape(10.dp),
@@ -2156,7 +2142,7 @@ private fun BelieverProfileTab(
                 modifier = Modifier
                   .weight(1f)
                   .heightIn(min = 48.dp)
-                  .testTag("profile_add_family_member_button")
+                  .testTag("profile_start_household_button")
               ) {
                 Icon(
                   imageVector = Icons.Default.Link,
@@ -2165,22 +2151,275 @@ private fun BelieverProfileTab(
                   modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Connect / Add Member", color = ClassicChurchBlue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text("Start Household", color = ClassicChurchBlue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
               }
             }
-            OutlinedButton(
-              onClick = onEditProfile,
-              shape = RoundedCornerShape(10.dp),
-              border = BorderStroke(1.dp, SoftBlueBorder),
-              colors = ButtonDefaults.outlinedButtonColors(
-                containerColor = SurfaceWhite,
-                contentColor = TextDeepNavy
-              ),
-              modifier = Modifier
-                .let { if (!isHouseholdHead) it.weight(1f) else it }
-                .heightIn(min = 48.dp)
+          } else {
+            // STATE 2 (Joined Family Member) or STATE 3 (Household Head)
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = CleanBackground,
+              modifier = Modifier.fillMaxWidth()
             ) {
-              Text("Manage Profile", color = TextDeepNavy, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+              Text(
+                text = "Family ID: $familyId • 1 Monthly Subscription covers all family members",
+                style = MaterialTheme.typography.labelSmall.copy(color = TextSlate),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+              )
+            }
+
+            // Household Head Row
+            val headDisplayName = observedFamily?.headName?.ifBlank { member.fullName } ?: member.fullName
+            val headIsMe = isHouseholdHead
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = SoftBlueContainer.copy(alpha = 0.55f),
+              border = BorderStroke(1.dp, SoftBlueBorder),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                MemberAvatar(
+                  photoUrl = if (headIsMe) member.profilePhotoUrl else "",
+                  displayName = headDisplayName,
+                  size = 36.dp
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(
+                    text = if (headIsMe) "$headDisplayName (You)" else headDisplayName,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                      fontWeight = FontWeight.Bold,
+                      color = TextDeepNavy
+                    )
+                  )
+                  Text(
+                    text = when {
+                      isSoloHead -> "Solo Household • Connect family members or join another family"
+                      headIsMe -> "Household Head • Can connect & assign roles"
+                      else -> "Household Head"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(color = ClassicChurchBlue)
+                  )
+                }
+                Surface(
+                  shape = RoundedCornerShape(6.dp),
+                  color = if (isSoloHead) TextSlate else ClassicChurchBlue
+                ) {
+                  Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                  ) {
+                    if (!isSoloHead) {
+                      Icon(
+                        imageVector = Icons.Default.Star,
+                        contentDescription = null,
+                        tint = TextWhite,
+                        modifier = Modifier.size(12.dp)
+                      )
+                      Spacer(modifier = Modifier.width(3.dp))
+                    }
+                    Text(
+                      text = if (isSoloHead) "SOLO" else "HEAD",
+                      color = TextWhite,
+                      fontWeight = FontWeight.Bold,
+                      fontSize = 10.sp
+                    )
+                  }
+                }
+              }
+            }
+
+            if (householdRosterEntries.isEmpty()) {
+              Text(
+                text = "You are the only member in this household right now. Connect your family members below, or tap 'Join Another Family' to move into an existing family without leaving a duplicate.",
+                style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
+              )
+            } else {
+              householdRosterEntries.forEach { entry ->
+                val isSelfEntry = entry.linkedUid.isNotBlank() && entry.linkedUid == userProfile.uid
+                val entryPhoto = if (isSelfEntry) member.profilePhotoUrl.ifBlank { entry.profilePhotoUrl } else entry.profilePhotoUrl
+                Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = CleanBackground,
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("family_member_row_${entry.id}")
+                ) {
+                  Row(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    MemberAvatar(
+                      photoUrl = entryPhoto,
+                      displayName = entry.name,
+                      size = 36.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = if (isSelfEntry) "${entry.name} (You)" else entry.name,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                          fontWeight = FontWeight.Bold,
+                          color = TextDeepNavy
+                        )
+                      )
+                      val info = listOfNotNull(
+                        entry.relationship.takeIf { it.isNotBlank() },
+                        entry.gender.takeIf { it.isNotBlank() },
+                        entry.membershipId.takeIf { it.isNotBlank() }
+                      ).joinToString(" • ")
+                      if (info.isNotBlank()) {
+                        Text(info, style = MaterialTheme.typography.labelSmall.copy(color = TextSlate))
+                      }
+                    }
+                    if (isHouseholdHead) {
+                      IconButton(
+                        onClick = { editingRoleEntry = entry },
+                        modifier = Modifier.size(48.dp)
+                      ) {
+                        Icon(
+                          imageVector = Icons.Default.Edit,
+                          contentDescription = "Edit Role for ${entry.name}",
+                          tint = ClassicChurchBlue,
+                          modifier = Modifier.size(18.dp)
+                        )
+                      }
+                      IconButton(
+                        onClick = {
+                          coroutineScope.launch {
+                            val res = memberRepository.familyRepository.removeDependentMember(familyId, entry.id)
+                            res.onSuccess {
+                              Toast.makeText(context, "${entry.name} removed from family", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                              Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to remove member. Please try again."), Toast.LENGTH_SHORT).show()
+                            }
+                          }
+                        },
+                        modifier = Modifier.size(48.dp)
+                      ) {
+                        Icon(
+                          imageVector = Icons.Default.Delete,
+                          contentDescription = "Remove ${entry.name}",
+                          tint = ErrorRed,
+                          modifier = Modifier.size(18.dp)
+                        )
+                      }
+                    } else {
+                      Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = SoftBlueContainer
+                      ) {
+                        Text(
+                          text = entry.relationship.ifBlank { "Member" },
+                          style = MaterialTheme.typography.labelSmall.copy(
+                            color = ClassicChurchBlue,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                          ),
+                          modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
+
+            if (isSoloHead) {
+              Button(
+                onClick = { showJoinFamilyDialog = true },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = ClassicChurchBlue,
+                  contentColor = TextWhite
+                ),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 48.dp)
+                  .testTag("profile_join_family_button")
+              ) {
+                Icon(
+                  imageVector = Icons.Default.GroupAdd,
+                  contentDescription = null,
+                  tint = TextWhite,
+                  modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Join Another Church Family", color = TextWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+              }
+            }
+
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              if (isHouseholdHead) {
+                OutlinedButton(
+                  onClick = { showConnectFamilyDialog = true },
+                  shape = RoundedCornerShape(10.dp),
+                  border = BorderStroke(1.dp, ClassicChurchBlue),
+                  colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = SurfaceWhite,
+                    contentColor = ClassicChurchBlue
+                  ),
+                  modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("profile_add_family_member_button")
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.Link,
+                    contentDescription = null,
+                    tint = ClassicChurchBlue,
+                    modifier = Modifier.size(16.dp)
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Connect / Add Member", color = ClassicChurchBlue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+              } else if (isJoinedMember) {
+                OutlinedButton(
+                  onClick = { showLeaveFamilyConfirm = true },
+                  shape = RoundedCornerShape(10.dp),
+                  border = BorderStroke(1.dp, ErrorRed),
+                  colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = SurfaceWhite,
+                    contentColor = ErrorRed
+                  ),
+                  modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("profile_leave_family_button")
+                ) {
+                  Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ExitToApp,
+                    contentDescription = null,
+                    tint = ErrorRed,
+                    modifier = Modifier.size(16.dp)
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Text("Leave Family", color = ErrorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+              }
+              OutlinedButton(
+                onClick = onEditProfile,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, SoftBlueBorder),
+                colors = ButtonDefaults.outlinedButtonColors(
+                  containerColor = SurfaceWhite,
+                  contentColor = TextDeepNavy
+                ),
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+              ) {
+                Text("Manage Profile", color = TextDeepNavy, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+              }
             }
           }
         }
@@ -2668,7 +2907,7 @@ private fun BelieverProfileTab(
                 value = subscriptionReference,
                 onValueChange = { subscriptionReference = it; subscriptionError = null },
                 label = { Text("UPI / Bank Transaction Reference ID *", color = TextSlate) },
-                placeholder = { Text("e.g. 432198765432", color = TextSlate.copy(alpha = 0.6f)) },
+                placeholder = { Text("Enter 12-digit UTR or reference ID", color = TextSlate.copy(alpha = 0.6f)) },
                 modifier = Modifier
                   .fillMaxWidth()
                   .testTag("subscription_reference_input"),
@@ -2730,7 +2969,7 @@ private fun BelieverProfileTab(
                     subscriptionReference = ""
                     Toast.makeText(context, "Submitted for Pastor verification!", Toast.LENGTH_LONG).show()
                   }.onFailure { err ->
-                    subscriptionError = err.localizedMessage ?: "Unable to submit payment proof."
+                    subscriptionError = com.example.core.util.FriendlyErrorMessage.from(err, "Unable to submit payment proof. Please try again.")
                   }
                 }
               },

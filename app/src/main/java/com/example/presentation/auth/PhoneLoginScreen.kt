@@ -82,6 +82,7 @@ import com.example.R
 import com.example.core.util.PhoneNumberHelper
 import com.example.core.util.findActivity
 import com.example.presentation.common.AnimatedEntranceItem
+import com.example.presentation.common.ChurchLogoImage
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.CleanBackground
 import com.example.ui.theme.DeepRoyalNavy
@@ -102,6 +103,7 @@ import com.example.ui.theme.TextWhite
 fun PhoneLoginScreen(
   viewModel: AuthViewModel,
   onNavigateToOtp: () -> Unit,
+  churchLogoUrl: String = "",
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
@@ -212,8 +214,8 @@ fun PhoneLoginScreen(
                     .background(Color.White),
                   contentAlignment = Alignment.Center
                 ) {
-                  Image(
-                    painter = painterResource(id = R.drawable.ic_church_logo),
+                  ChurchLogoImage(
+                    logoUrl = churchLogoUrl,
                     contentDescription = null,
                     modifier = Modifier
                       .size(46.dp)

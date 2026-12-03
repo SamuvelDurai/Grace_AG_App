@@ -8,13 +8,16 @@ import com.example.core.model.UserProfile
 import com.example.core.model.UserRole
 import com.example.core.util.ChurchIdGenerator
 import com.example.core.util.FirestoreProvider
+import com.example.core.util.LogoUrlHelper
 import com.example.core.util.OperationType
 import com.example.core.util.handleFirestoreError
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -50,8 +53,8 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
     UserProfile(
       uid = "local_member_1",
       phoneNumber = "9876543210",
-      email = "samuel@example.com",
-      displayName = "Samuel Durai",
+      email = "david.thomas@example.com",
+      displayName = "David Thomas",
       role = UserRole.BELIEVER.name,
       churchId = "church_main",
       accountStatus = AccountStatus.APPROVED.name,
@@ -64,14 +67,10 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
   private val _auditLogsFlow = MutableStateFlow<List<AuditLogEntry>>(emptyList())
 
   fun observeChurchConfig(churchId: String = "church_main"): Flow<ChurchConfig> {
-    if (auth.currentUser == null) {
-      return _churchConfigFlow
-    }
-
     val docRef = db.collection("churches").document(churchId)
     return docRef.snapshots()
       .map { snapshot ->
-        if (snapshot.exists()) {
+        val resolved = if (snapshot.exists()) {
           val parsed = snapshot.toObject(ChurchConfig::class.java)
           if (parsed != null) {
             parsed.copy(churchId = parsed.churchId.ifBlank { churchId })
@@ -79,13 +78,15 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
             ChurchConfig(churchId = churchId)
           }
         } else {
-          ChurchConfig(churchId = churchId)
+          _churchConfigFlow.value.copy(churchId = churchId)
         }
+        _churchConfigFlow.value = resolved
+        resolved
       }
       .catch { error ->
         if (error is CancellationException) throw error
         handleFirestoreError(error, OperationType.GET, docRef.path)
-        emit(ChurchConfig(churchId = churchId))
+        emit(_churchConfigFlow.value.copy(churchId = churchId))
       }
   }
 
@@ -93,9 +94,11 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
     config: ChurchConfig,
     actorName: String
   ): Result<ChurchConfig> = runCatching {
+    val cleanLogoUrl = LogoUrlHelper.normalizeLogoUrl(config.logoUrl).getOrThrow()
     val normalized = config.copy(
       churchId = config.churchId.ifBlank { "church_main" },
       name = config.name.trim(),
+      logoUrl = cleanLogoUrl,
       address = config.address.trim(),
       phone = config.phone.trim(),
       email = config.email.trim(),
@@ -120,6 +123,7 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
       val payload = hashMapOf<String, Any?>(
         "churchId" to normalized.churchId,
         "name" to normalized.name,
+        "logoUrl" to normalized.logoUrl,
         "address" to normalized.address,
         "phone" to normalized.phone,
         "email" to normalized.email,
@@ -152,6 +156,66 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
     )
 
     normalized
+  }
+
+  /**
+   * Updates only the church logo URL (usable by both Super Admin and Pastor).
+   * Accepts a Google Drive share link, direct HTTPS image URL, or empty string to reset to default.
+   */
+  suspend fun updateChurchLogoUrl(
+    rawLogoUrl: String,
+    actorName: String,
+    churchId: String = "church_main"
+  ): Result<String> = runCatching {
+    val cleanChurchId = churchId.ifBlank { "church_main" }
+    val normalizedUrl = LogoUrlHelper.normalizeLogoUrl(rawLogoUrl).getOrThrow()
+
+    _churchConfigFlow.value = _churchConfigFlow.value.copy(
+      churchId = cleanChurchId,
+      logoUrl = normalizedUrl
+    )
+
+    val currentUser = auth.currentUser
+    if (currentUser != null) {
+      val docRef = db.collection("churches").document(cleanChurchId)
+      try {
+        docRef.update(
+          mapOf(
+            "logoUrl" to normalizedUrl,
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+        ).await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: FirebaseFirestoreException) {
+        if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+          val seed = _churchConfigFlow.value.copy(churchId = cleanChurchId, logoUrl = normalizedUrl)
+          val payload = hashMapOf<String, Any?>(
+            "churchId" to seed.churchId,
+            "name" to seed.name.ifBlank { "GRACE AG" },
+            "logoUrl" to seed.logoUrl,
+            "defaultLanguage" to if (seed.defaultLanguage == "ta") "ta" else "en",
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+          docRef.set(payload, SetOptions.merge()).await()
+        } else {
+          handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+          throw e
+        }
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+        throw e
+      }
+    }
+
+    recordAuditLog(
+      action = if (normalizedUrl.isBlank()) "Reset church logo to default" else "Updated church logo via link",
+      actorName = actorName,
+      churchId = cleanChurchId
+    )
+
+    normalizedUrl
   }
 
   fun observeManagedUsers(churchId: String = "church_main"): Flow<List<UserProfile>> {
@@ -352,47 +416,32 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
     actorName: String,
     churchId: String = "church_main"
   ): Result<Unit> = runCatching {
-    var targetName = uid
+    val cleanUid = uid.trim()
+    require(cleanUid.isNotBlank()) { "User ID is required." }
+    if (cleanUid == auth.currentUser?.uid && status != AccountStatus.APPROVED) {
+      throw IllegalArgumentException("You cannot suspend or deactivate your own account.")
+    }
+
+    var targetName = cleanUid
 
     if (auth.currentUser != null) {
-      val docRef = db.collection("users").document(uid)
+      val docRef = db.collection("users").document(cleanUid)
       try {
         val snap = docRef.get().await()
         val fetchedName = snap.getString("displayName")
         if (!fetchedName.isNullOrBlank()) {
           targetName = fetchedName
         }
-        val payload = mapOf(
+        val payload = hashMapOf<String, Any?>(
           "role" to role.name,
           "accountStatus" to status.name,
-          "profileCompleted" to true,
           "updatedAt" to FieldValue.serverTimestamp()
         )
-        docRef.update(payload).await()
-
         if (status == AccountStatus.APPROVED) {
-          val believerRef = db.collection("believers").document("mem_$uid")
-          val believerSnap = believerRef.get().await()
-          if (believerSnap.exists()) {
-            believerRef.update(
-              mapOf(
-                "membershipStatus" to "ACTIVE",
-                "updatedAt" to FieldValue.serverTimestamp()
-              )
-            ).await()
-          }
-          val appRef = db.collection("membershipApplications").document(uid)
-          val appSnap = appRef.get().await()
-          if (appSnap.exists()) {
-            appRef.update(
-              mapOf(
-                "status" to "APPROVED",
-                "reviewedBy" to (auth.currentUser?.uid ?: ""),
-                "reviewedAt" to FieldValue.serverTimestamp()
-              )
-            ).await()
-          }
+          payload["profileCompleted"] = true
         }
+        docRef.update(payload).await()
+        syncLinkedMemberRecordsForStatus(cleanUid, status)
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -400,7 +449,7 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
         throw e
       }
     } else {
-      val idx = defaultAccounts.indexOfFirst { it.uid == uid }
+      val idx = defaultAccounts.indexOfFirst { it.uid == cleanUid }
       if (idx >= 0) {
         val updated = defaultAccounts[idx].copy(role = role.name, accountStatus = status.name)
         defaultAccounts[idx] = updated
@@ -414,6 +463,296 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
       actorName = actorName,
       churchId = churchId
     )
+  }
+
+  /**
+   * Approves, suspends, or reactivates a member account without modifying their role.
+   * Usable by both Pastor (for Believers) and Super Admin.
+   */
+  suspend fun updateMemberAccountStatus(
+    uid: String,
+    status: AccountStatus,
+    actorName: String,
+    churchId: String = "church_main"
+  ): Result<Unit> = runCatching {
+    val cleanUid = uid.trim()
+    require(cleanUid.isNotBlank()) { "User ID is required." }
+    if (cleanUid == auth.currentUser?.uid && status != AccountStatus.APPROVED) {
+      throw IllegalArgumentException("You cannot suspend or deactivate your own account.")
+    }
+
+    var targetName = cleanUid
+
+    if (auth.currentUser != null) {
+      val docRef = db.collection("users").document(cleanUid)
+      try {
+        val snap = docRef.get().await()
+        val fetchedName = snap.getString("displayName")
+        if (!fetchedName.isNullOrBlank()) {
+          targetName = fetchedName
+        }
+        val payload = hashMapOf<String, Any?>(
+          "accountStatus" to status.name,
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (status == AccountStatus.APPROVED) {
+          payload["profileCompleted"] = true
+        }
+        docRef.update(payload).await()
+        syncLinkedMemberRecordsForStatus(cleanUid, status)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+        throw e
+      }
+    } else {
+      val idx = defaultAccounts.indexOfFirst { it.uid == cleanUid }
+      if (idx >= 0) {
+        val updated = defaultAccounts[idx].copy(accountStatus = status.name)
+        defaultAccounts[idx] = updated
+        _usersFlow.value = defaultAccounts.toList()
+        targetName = updated.displayName
+      }
+    }
+
+    val verb = when (status) {
+      AccountStatus.APPROVED -> "Approved"
+      AccountStatus.SUSPENDED -> "Suspended"
+      AccountStatus.REJECTED -> "Rejected"
+      AccountStatus.PENDING -> "Marked Pending"
+    }
+    recordAuditLog(
+      action = "$verb account: $targetName",
+      actorName = actorName,
+      churchId = churchId
+    )
+  }
+
+  private suspend fun syncLinkedMemberRecordsForStatus(uid: String, status: AccountStatus) {
+    val mappedMemberStatus = when (status) {
+      AccountStatus.APPROVED -> "ACTIVE"
+      AccountStatus.SUSPENDED -> "SUSPENDED"
+      AccountStatus.REJECTED -> "REJECTED"
+      AccountStatus.PENDING -> "PENDING"
+    }
+    runCatching {
+      val believerRef = db.collection("believers").document("mem_$uid")
+      val believerSnap = believerRef.get().await()
+      if (believerSnap.exists()) {
+        believerRef.update(
+          mapOf(
+            "membershipStatus" to mappedMemberStatus,
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+        ).await()
+      }
+    }
+    if (status == AccountStatus.APPROVED || status == AccountStatus.REJECTED) {
+      runCatching {
+        val appRef = db.collection("membershipApplications").document(uid)
+        val appSnap = appRef.get().await()
+        if (appSnap.exists()) {
+          appRef.update(
+            mapOf(
+              "status" to status.name,
+              "reviewedBy" to (auth.currentUser?.uid ?: ""),
+              "reviewedAt" to FieldValue.serverTimestamp()
+            )
+          ).await()
+        }
+      }
+    }
+  }
+
+  /**
+   * Permanently deletes a user account and cascades cleanup across believer profile, lookup index,
+   * membership application, church celebrations, family linkage, prayer requests, pastoral care alerts,
+   * and pastor invites (when deleted by Super Admin).
+   */
+  suspend fun permanentlyDeleteUser(
+    targetUser: UserProfile,
+    actorName: String,
+    actorRole: UserRole,
+    churchId: String = "church_main"
+  ): Result<Unit> = runCatching {
+    val targetUid = targetUser.uid.trim()
+    val cleanChurchId = churchId.ifBlank { targetUser.churchId.ifBlank { "church_main" } }
+    require(targetUid.isNotBlank()) { "User ID is required." }
+
+    val currentUid = auth.currentUser?.uid
+    if (currentUid != null && targetUid == currentUid) {
+      throw IllegalArgumentException("You cannot permanently delete your own account.")
+    }
+    if (targetUser.userRole == UserRole.SUPER_ADMIN) {
+      throw IllegalArgumentException("Super Admin accounts cannot be permanently deleted.")
+    }
+    if (actorRole == UserRole.PASTOR && targetUser.userRole != UserRole.BELIEVER) {
+      throw IllegalArgumentException("Pastors can only permanently delete Believer accounts.")
+    }
+
+    val targetLabel = targetUser.displayName.ifBlank { targetUser.email.ifBlank { targetUid } }
+
+    if (auth.currentUser != null) {
+      val membershipIds = mutableSetOf<String>()
+      val phoneNumbers = mutableSetOf<String>()
+      val familyIds = mutableSetOf<String>()
+
+      if (targetUser.membershipId.isNotBlank()) membershipIds.add(targetUser.membershipId.trim())
+      if (targetUser.phoneNumber.isNotBlank()) phoneNumbers.add(targetUser.phoneNumber.trim())
+      if (targetUser.familyId.isNotBlank()) familyIds.add(targetUser.familyId.trim())
+      familyIds.add("fam_$targetUid")
+
+      // 1. Delete /believers documents matching targetUid (primary mem_{uid} + any duplicate docs)
+      val believerDocIdsToDelete = mutableSetOf("mem_$targetUid")
+      runCatching {
+        val matchedBelievers = db.collection("believers")
+          .whereEqualTo("churchId", cleanChurchId)
+          .whereEqualTo("uid", targetUid)
+          .get()
+          .await()
+        for (doc in matchedBelievers.documents) {
+          believerDocIdsToDelete.add(doc.id)
+          doc.getString("membershipId")?.takeIf { it.isNotBlank() }?.let { membershipIds.add(it.trim()) }
+          doc.getString("phoneNumber")?.takeIf { it.isNotBlank() }?.let { phoneNumbers.add(it.trim()) }
+          doc.getString("familyId")?.takeIf { it.isNotBlank() }?.let { familyIds.add(it.trim()) }
+        }
+      }
+      runCatching {
+        val primaryBeliever = db.collection("believers").document("mem_$targetUid").get().await()
+        if (primaryBeliever.exists()) {
+          primaryBeliever.getString("membershipId")?.takeIf { it.isNotBlank() }?.let { membershipIds.add(it.trim()) }
+          primaryBeliever.getString("phoneNumber")?.takeIf { it.isNotBlank() }?.let { phoneNumbers.add(it.trim()) }
+          primaryBeliever.getString("familyId")?.takeIf { it.isNotBlank() }?.let { familyIds.add(it.trim()) }
+        }
+      }
+      for (docId in believerDocIdsToDelete) {
+        safeDeleteDocument(db.collection("believers").document(docId))
+      }
+
+      // 2. Delete /memberLookup entries
+      for (mId in membershipIds) {
+        val lookupId = "id_${mId.uppercase(Locale.US)}"
+        safeDeleteDocument(db.collection("memberLookup").document(lookupId))
+      }
+      for (phone in phoneNumbers) {
+        val digits = phone.filter { it.isDigit() }
+        if (digits.length >= 10) {
+          safeDeleteDocument(db.collection("memberLookup").document("phone_${digits.takeLast(10)}"))
+        }
+      }
+
+      // 3. Delete /membershipApplications/{uid}
+      safeDeleteDocument(db.collection("membershipApplications").document(targetUid))
+
+      // 4. Delete /churchCelebrations entries
+      safeDeleteDocument(db.collection("churchCelebrations").document("bday_$targetUid"))
+      safeDeleteDocument(db.collection("churchCelebrations").document("anniv_$targetUid"))
+
+      // 5. Delete /prayerRequests and /pastoralCareAlerts owned by targetUid
+      runCatching {
+        val prayers = db.collection("prayerRequests")
+          .whereEqualTo("churchId", cleanChurchId)
+          .whereEqualTo("uid", targetUid)
+          .get()
+          .await()
+        for (doc in prayers.documents) {
+          safeDeleteDocument(doc.reference)
+        }
+      }
+      runCatching {
+        val alerts = db.collection("pastoralCareAlerts")
+          .whereEqualTo("churchId", cleanChurchId)
+          .whereEqualTo("memberUid", targetUid)
+          .get()
+          .await()
+        for (doc in alerts.documents) {
+          safeDeleteDocument(doc.reference)
+        }
+      }
+
+      // 6. Clean up /families (unlink from household or delete solo household)
+      for (famId in familyIds) {
+        runCatching {
+          val famRef = db.collection("families").document(famId)
+          val famSnap = famRef.get().await()
+          if (famSnap.exists()) {
+            val headUid = famSnap.getString("headUid").orEmpty()
+            @Suppress("UNCHECKED_CAST")
+            val rawLinked = (famSnap.get("linkedMemberUids") as? List<String>).orEmpty()
+            val remainingLinked = rawLinked.filter { it != targetUid }
+            @Suppress("UNCHECKED_CAST")
+            val rawDependents = (famSnap.get("dependentMembers") as? List<Map<String, Any?>>).orEmpty()
+            val remainingDependents = rawDependents.filter { dep ->
+              val depUid = (dep["linkedUid"] as? String).orEmpty()
+              val depMemberId = (dep["membershipId"] as? String).orEmpty()
+              depUid != targetUid && (depMemberId.isBlank() || depMemberId !in membershipIds)
+            }
+
+            if (remainingLinked.isEmpty() && (headUid == targetUid || remainingDependents.isEmpty())) {
+              famRef.delete().await()
+            } else {
+              val updateMap = hashMapOf<String, Any?>(
+                "linkedMemberUids" to remainingLinked,
+                "dependentMembers" to remainingDependents,
+                "updatedAt" to FieldValue.serverTimestamp()
+              )
+              if (headUid == targetUid && remainingLinked.isNotEmpty()) {
+                updateMap["headUid"] = remainingLinked.first()
+              }
+              famRef.update(updateMap).await()
+            }
+          }
+        }
+      }
+
+      // 7. If Super Admin deletes a Pastor, remove pre-provisioned /pastorInvites
+      if (actorRole == UserRole.SUPER_ADMIN && targetUser.userRole == UserRole.PASTOR) {
+        val emailLower = targetUser.email.trim().lowercase(Locale.US)
+        if (emailLower.isNotBlank()) {
+          safeDeleteDocument(db.collection("pastorInvites").document("email_$emailLower"))
+        }
+        val cleanDigits = targetUser.phoneNumber.filter { it.isDigit() }
+        if (cleanDigits.length >= 10) {
+          val normalizedPhone = if (targetUser.phoneNumber.trim().startsWith("+")) {
+            "+$cleanDigits"
+          } else {
+            "+91${cleanDigits.takeLast(10)}"
+          }
+          safeDeleteDocument(db.collection("pastorInvites").document("phone_$normalizedPhone"))
+        }
+      }
+
+      // 8. Delete the primary /users/{uid} record (must succeed)
+      val userDocRef = db.collection("users").document(targetUid)
+      try {
+        userDocRef.delete().await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.DELETE, userDocRef.path)
+        throw e
+      }
+    }
+
+    defaultAccounts.removeAll { it.uid == targetUid }
+    _usersFlow.value = defaultAccounts.toList()
+
+    recordAuditLog(
+      action = "Permanently deleted ${targetUser.userRole.name} account: $targetLabel",
+      actorName = actorName,
+      churchId = cleanChurchId
+    )
+  }
+
+  private suspend fun safeDeleteDocument(docRef: DocumentReference) {
+    try {
+      docRef.delete().await()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      // Ignore missing or already-removed secondary documents during cascade cleanup
+    }
   }
 
   fun observeAuditLogs(churchId: String = "church_main"): Flow<List<AuditLogEntry>> {

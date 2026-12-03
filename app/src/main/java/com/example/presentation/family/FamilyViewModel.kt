@@ -7,6 +7,7 @@ import com.example.core.model.Family
 import com.example.core.model.FamilyMemberEntry
 import com.example.core.model.MonthlySubscription
 import com.example.core.model.SubscriptionStatus
+import com.example.core.util.toFriendlyMessage
 import com.example.data.family.FamilyRepository
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,7 +61,7 @@ class FamilyViewModel(
     observeFamilyJob = viewModelScope.launch {
       familyRepository.observeFamilyById(familyId)
         .catch { err ->
-          val msg = err.localizedMessage ?: "Failed to load family details"
+          val msg = err.toFriendlyMessage("Failed to load family details. Please try again.")
           _errorMessage.value = msg
           _uiState.value = FamilyUiState.Error(msg)
         }
@@ -80,7 +81,7 @@ class FamilyViewModel(
     observeFamilyJob = viewModelScope.launch {
       familyRepository.observeFamilyForMember(uid, fallbackFamilyId)
         .catch { err ->
-          val msg = err.localizedMessage ?: "Failed to load family details"
+          val msg = err.toFriendlyMessage("Failed to load family details. Please try again.")
           _errorMessage.value = msg
           _uiState.value = FamilyUiState.Error(msg)
         }
@@ -100,7 +101,7 @@ class FamilyViewModel(
     observeAllJob = viewModelScope.launch {
       familyRepository.observeAllFamilies(churchId)
         .catch { err ->
-          val msg = err.localizedMessage ?: "Failed to load church families"
+          val msg = err.toFriendlyMessage("Failed to load church families. Please try again.")
           _errorMessage.value = msg
           _uiState.value = FamilyUiState.Error(msg)
         }
@@ -127,7 +128,7 @@ class FamilyViewModel(
         _currentFamily.value = saved
         _actionMessage.value = "Family record saved (${saved.resolvedFamilyName()})"
       }.onFailure { err ->
-        _errorMessage.value = err.localizedMessage ?: "Failed to save family record"
+        _errorMessage.value = err.toFriendlyMessage("Failed to save family record. Please try again.")
       }
       onResult?.invoke(result)
     }
@@ -166,7 +167,7 @@ class FamilyViewModel(
         _currentFamily.value = updated
         _actionMessage.value = "${name.trim()} added to ${updated.resolvedFamilyName()}"
       }.onFailure { err ->
-        _errorMessage.value = err.localizedMessage ?: "Failed to add dependent member"
+        _errorMessage.value = err.toFriendlyMessage("Failed to add family member. Please try again.")
       }
       onResult?.invoke(result)
     }
@@ -195,7 +196,7 @@ class FamilyViewModel(
         _currentFamily.value = updated
         _actionMessage.value = "${targetMember.fullName} connected as $relationshipRole"
       }.onFailure { err ->
-        _errorMessage.value = err.localizedMessage ?: "Failed to connect believer to family"
+        _errorMessage.value = err.toFriendlyMessage("Failed to connect believer to family. Please try again.")
       }
       onResult?.invoke(result)
     }
@@ -222,7 +223,7 @@ class FamilyViewModel(
         _currentFamily.value = updated
         _actionMessage.value = "Family role updated to $newRole"
       }.onFailure { err ->
-        _errorMessage.value = err.localizedMessage ?: "Failed to update family role"
+        _errorMessage.value = err.toFriendlyMessage("Failed to update family role. Please try again.")
       }
       onResult?.invoke(result)
     }
@@ -242,7 +243,7 @@ class FamilyViewModel(
         _currentFamily.value = updated
         _actionMessage.value = "Family member removed"
       }.onFailure { err ->
-        _errorMessage.value = err.localizedMessage ?: "Failed to remove dependent member"
+        _errorMessage.value = err.toFriendlyMessage("Failed to remove family member. Please try again.")
       }
       onResult?.invoke(result)
     }
@@ -271,7 +272,7 @@ class FamilyViewModel(
         _currentFamily.value = updated
         _actionMessage.value = "${updated.headName} assigned as household head"
       }.onFailure { err ->
-        _errorMessage.value = err.localizedMessage ?: "Failed to update household head"
+        _errorMessage.value = err.toFriendlyMessage("Failed to update household head. Please try again.")
       }
       onResult?.invoke(result)
     }
@@ -291,7 +292,7 @@ class FamilyViewModel(
         _currentFamily.value = updated
         _actionMessage.value = "Member account linked to ${updated.resolvedFamilyName()}"
       }.onFailure { err ->
-        _errorMessage.value = err.localizedMessage ?: "Failed to link member to family"
+        _errorMessage.value = err.toFriendlyMessage("Failed to link member to family. Please try again.")
       }
       onResult?.invoke(result)
     }
@@ -326,7 +327,7 @@ class FamilyViewModel(
         _currentFamily.value = updated
         _actionMessage.value = "Family subscription status updated to ${status.name}"
       }.onFailure { err ->
-        _errorMessage.value = err.localizedMessage ?: "Failed to update shared subscription status"
+        _errorMessage.value = err.toFriendlyMessage("Failed to update shared subscription status. Please try again.")
       }
       onResult?.invoke(result)
     }
@@ -345,7 +346,7 @@ class FamilyViewModel(
       result.onSuccess { synced ->
         _currentFamily.value = synced
       }.onFailure { err ->
-        _errorMessage.value = err.localizedMessage ?: "Failed to sync family profile"
+        _errorMessage.value = err.toFriendlyMessage("Failed to sync family profile. Please try again.")
       }
       onResult?.invoke(result)
     }

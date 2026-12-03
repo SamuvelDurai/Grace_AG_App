@@ -158,7 +158,7 @@ fun CreateOrEditFellowshipGroupDialog(
             errorMsg = null
           },
           label = { Text(if (isTamil) "குழுவின் பெயர் (ஆங்கிலம்)*" else "Group Name (English)*") },
-          placeholder = { Text("e.g. Besant Nagar Care Cell", color = TextMuted) },
+          placeholder = { Text("Enter group name", color = TextMuted) },
           singleLine = true,
           colors = fieldColors,
           modifier = Modifier
@@ -170,7 +170,7 @@ fun CreateOrEditFellowshipGroupDialog(
           value = nameTa,
           onValueChange = { nameTa = it },
           label = { Text(if (isTamil) "குழுவின் பெயர் (தமிழ்)" else "Group Name (Tamil - Optional)") },
-          placeholder = { Text("உ.ம். பெசன்ட் நகர் ஐக்கியம்", color = TextMuted) },
+          placeholder = { Text("குழுவின் பெயரை உள்ளிடவும்", color = TextMuted) },
           singleLine = true,
           colors = fieldColors,
           modifier = Modifier.fillMaxWidth()
@@ -180,7 +180,7 @@ fun CreateOrEditFellowshipGroupDialog(
           value = areaZone,
           onValueChange = { areaZone = it },
           label = { Text(if (isTamil) "பகுதி / மண்டலம்" else "Area / Zone") },
-          placeholder = { Text("e.g. Zone 2 • Youth Wing", color = TextMuted) },
+          placeholder = { Text("Enter area or zone", color = TextMuted) },
           singleLine = true,
           colors = fieldColors,
           modifier = Modifier.fillMaxWidth()
@@ -193,7 +193,7 @@ fun CreateOrEditFellowshipGroupDialog(
             errorMsg = null
           },
           label = { Text(if (isTamil) "தலைவர் பெயர்*" else "Leader Name*") },
-          placeholder = { Text("e.g. Bro. John Samuel", color = TextMuted) },
+          placeholder = { Text("Enter leader name", color = TextMuted) },
           singleLine = true,
           colors = fieldColors,
           modifier = Modifier
@@ -237,7 +237,7 @@ fun CreateOrEditFellowshipGroupDialog(
           value = studyTopicEn,
           onValueChange = { studyTopicEn = it },
           label = { Text(if (isTamil) "வேத தியான தலைப்பு" else "Bible Study / Activity Focus") },
-          placeholder = { Text("e.g. Discipleship & Prayer", color = TextMuted) },
+          placeholder = { Text("Enter study or activity focus", color = TextMuted) },
           colors = fieldColors,
           modifier = Modifier.fillMaxWidth()
         )

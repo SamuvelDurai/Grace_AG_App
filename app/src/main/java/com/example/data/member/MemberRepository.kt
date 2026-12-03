@@ -37,9 +37,9 @@ class MemberRepository(private val db: FirebaseFirestore) {
       memberId = "mem_1",
       uid = "local_member_1",
       membershipId = "GAG-2026-0001",
-      fullName = "Samuel Durai",
+      fullName = "David Thomas",
       phoneNumber = "9876543210",
-      email = "samuel@example.com",
+      email = "david.thomas@example.com",
       dateOfBirth = "15/05/1990",
       gender = "Male",
       address = "42, Cross Street, Chennai",
@@ -251,8 +251,9 @@ class MemberRepository(private val db: FirebaseFirestore) {
   }
 
   suspend fun saveMemberProfile(member: BelieverMember): Result<Unit> = runCatching {
-    val resolvedFamilyId = member.effectiveFamilyId()
-    val resolvedFamilyName = member.effectiveFamilyName()
+    val isIndividual = member.familyRole.equals("INDIVIDUAL", ignoreCase = true) && member.familyId.isBlank()
+    val resolvedFamilyId = if (isIndividual) "" else member.effectiveFamilyId()
+    val resolvedFamilyName = if (isIndividual) "" else member.effectiveFamilyName()
     val cleanIncomingPhoto = com.example.core.util.ProfilePhotoHelper.resolvePhotoUrl(member.profilePhotoUrl)
     val normalizedMember = member.copy(
       familyId = resolvedFamilyId,
@@ -278,7 +279,9 @@ class MemberRepository(private val db: FirebaseFirestore) {
 
     val currentUser = auth.currentUser
     if (currentUser == null) {
-      familyRepository.syncFromBelieverMember(localWithPhoto)
+      if (!isIndividual && resolvedFamilyId.isNotBlank()) {
+        familyRepository.syncFromBelieverMember(localWithPhoto)
+      }
       return@runCatching
     }
 
@@ -392,13 +395,15 @@ class MemberRepository(private val db: FirebaseFirestore) {
       profilePhotoUrl = effectivePhoto
     )
 
-    // Sync exact lookup keys (Membership ID & 10-digit Phone) so Family Heads can connect relatives cleanly
+    // Sync exact lookup keys (Membership ID & 10-digit Phone) so Family Heads & joining relatives can connect cleanly
     runCatching {
       syncMemberLookupKeys(syncedMember)
     }
 
-    runCatching {
-      familyRepository.syncFromBelieverMember(syncedMember).getOrThrow()
+    if (!isIndividual && resolvedFamilyId.isNotBlank()) {
+      runCatching {
+        familyRepository.syncFromBelieverMember(syncedMember).getOrThrow()
+      }
     }
 
     runCatching {
@@ -427,7 +432,8 @@ class MemberRepository(private val db: FirebaseFirestore) {
       "gender" to member.gender.trim(),
       "dateOfBirth" to member.dateOfBirth.trim(),
       "profilePhotoUrl" to member.profilePhotoUrl,
-      "familyId" to member.effectiveFamilyId(),
+      "familyId" to if (member.familyRole.equals("INDIVIDUAL", ignoreCase = true) && member.familyId.isBlank()) "" else member.effectiveFamilyId(),
+      "familyName" to if (member.familyRole.equals("INDIVIDUAL", ignoreCase = true) && member.familyId.isBlank()) "" else member.effectiveFamilyName(),
       "updatedAt" to FieldValue.serverTimestamp()
     )
 
@@ -493,6 +499,7 @@ class MemberRepository(private val db: FirebaseFirestore) {
             dateOfBirth = snap.getString("dateOfBirth") ?: "",
             gender = snap.getString("gender") ?: "",
             familyId = snap.getString("familyId") ?: "",
+            familyName = snap.getString("familyName") ?: "",
             baptismStatus = snap.getString("baptismStatus") ?: "NOT_BAPTIZED"
           )
         }
@@ -559,20 +566,74 @@ class MemberRepository(private val db: FirebaseFirestore) {
       ),
       SetOptions.merge()
     ).await()
+
+    // Automatically remove any stale solo family left behind when adopting a shared household
+    runCatching {
+      familyRepository.detachMemberFromOtherFamilies(
+        memberUid = uid,
+        keepFamilyId = cleanFamilyId,
+        churchId = member.churchId.ifBlank { "church_main" }
+      )
+    }
+    runCatching {
+      syncMemberLookupKeys(updatedLocal.copy(uid = uid, memberId = docId))
+    }
   }
 
   suspend fun updateMemberFamilyAssignment(
     member: BelieverMember,
     newFamilyId: String,
     newFamilyName: String,
-    familyRole: String = member.familyRole.ifBlank { "FAMILY_HEAD" }
+    familyRole: String = ""
   ): Result<BelieverMember> = runCatching {
-    val cleanFamilyId = newFamilyId.trim().ifBlank { "fam_${member.uid}" }
-    val cleanFamilyName = newFamilyName.trim().ifBlank { "${member.fullName} Family" }
+    val cleanFamilyId = newFamilyId.trim()
+    if (cleanFamilyId.isBlank()) {
+      // Detach to Individual (no family)
+      familyRepository.detachMemberFromOtherFamilies(member.uid, keepFamilyId = "", churchId = member.churchId)
+      val detached = member.copy(familyId = "", familyName = "", familyRole = "INDIVIDUAL")
+      saveMemberProfile(detached).getOrThrow()
+      if (auth.currentUser != null && member.uid.isNotBlank()) {
+        db.collection("users").document(member.uid).update(
+          mapOf("familyId" to "", "updatedAt" to FieldValue.serverTimestamp())
+        ).await()
+      }
+      return@runCatching detached
+    }
+
+    val existingTarget = familyRepository.getFamilyById(cleanFamilyId)
+    val targetAlreadyHasOtherHead = existingTarget != null &&
+      existingTarget.headUid.isNotBlank() &&
+      existingTarget.headUid != member.uid
+
+    // NEVER hijack another existing household's head unless explicitly requested
+    val resolvedRole = when {
+      familyRole.isNotBlank() -> familyRole
+      targetAlreadyHasOtherHead -> "FAMILY_MEMBER"
+      else -> "FAMILY_HEAD"
+    }
+    val cleanFamilyName = newFamilyName.trim().ifBlank {
+      existingTarget?.resolvedFamilyName() ?: "${member.fullName} Family"
+    }
+
+    if (targetAlreadyHasOtherHead && resolvedRole != "FAMILY_HEAD") {
+      // Connect cleanly into the existing household as a Family Member and remove stale solo family
+      val savedFam = familyRepository.connectBelieverToFamily(
+        familyId = cleanFamilyId,
+        targetMember = member,
+        relationshipRole = "Family Member",
+        makeHead = false
+      ).getOrThrow()
+      return@runCatching member.copy(
+        familyId = savedFam.familyId,
+        familyName = savedFam.resolvedFamilyName(),
+        familyRole = "FAMILY_MEMBER"
+      )
+    }
+
     val updated = member.copy(
       familyId = cleanFamilyId,
       familyName = cleanFamilyName,
-      familyRole = familyRole
+      familyRole = resolvedRole
     )
     saveMemberProfile(updated).getOrThrow()
 
@@ -584,7 +645,7 @@ class MemberRepository(private val db: FirebaseFirestore) {
         )
       ).await()
       runCatching {
-        if (familyRole == "FAMILY_HEAD") {
+        if (resolvedRole == "FAMILY_HEAD") {
           familyRepository.assignHouseholdHead(
             familyId = cleanFamilyId,
             headUid = updated.uid,
@@ -595,6 +656,11 @@ class MemberRepository(private val db: FirebaseFirestore) {
         } else {
           familyRepository.linkAccountUidToFamily(cleanFamilyId, updated.uid)
         }
+        familyRepository.detachMemberFromOtherFamilies(
+          memberUid = updated.uid,
+          keepFamilyId = cleanFamilyId,
+          churchId = updated.churchId
+        )
       }
     }
     updated
@@ -690,9 +756,20 @@ class MemberRepository(private val db: FirebaseFirestore) {
     val token = existing?.verificationToken?.ifBlank { null }
       ?: ChurchIdGenerator.verificationTokenFor(newMembershipId)
     val resolvedFamilyId = existing?.familyId?.ifBlank { null }
-      ?: application.familyId.ifBlank { "fam_${application.uid}" }
-    val resolvedFamilyName = existing?.familyName?.ifBlank { null }
-      ?: application.familyName.ifBlank { "${application.fullName.ifBlank { existing?.fullName ?: "Member" }} Family" }
+      ?: application.familyId.trim()
+    val joiningExistingFamily = resolvedFamilyId.isNotBlank() && resolvedFamilyId != "fam_${application.uid}"
+    val resolvedFamilyRole = when {
+      !existing?.familyRole.isNullOrBlank() -> existing!!.familyRole
+      joiningExistingFamily -> "FAMILY_MEMBER"
+      resolvedFamilyId.isBlank() -> "INDIVIDUAL"
+      else -> "FAMILY_HEAD"
+    }
+    val resolvedFamilyName = when {
+      !existing?.familyName.isNullOrBlank() -> existing!!.familyName
+      application.familyName.isNotBlank() -> application.familyName
+      resolvedFamilyRole == "INDIVIDUAL" -> ""
+      else -> "${application.fullName.ifBlank { existing?.fullName ?: "Member" }} Family"
+    }
     val resolvedFamilyMembers = if (existing?.familyMembers?.isNotEmpty() == true) {
       existing.familyMembers
     } else {
@@ -729,7 +806,7 @@ class MemberRepository(private val db: FirebaseFirestore) {
       spouseName = existing?.spouseName ?: "",
       familyId = resolvedFamilyId,
       familyName = resolvedFamilyName,
-      familyRole = existing?.familyRole?.ifBlank { null } ?: "FAMILY_HEAD",
+      familyRole = resolvedFamilyRole,
       familyMembers = resolvedFamilyMembers,
       churchJoiningDate = existing?.churchJoiningDate?.ifBlank { null } ?: "Today",
       membershipStatus = "ACTIVE",

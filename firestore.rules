@@ -161,6 +161,9 @@ service cloud.firestore {
     function isValidChurchConfig(data) {
       return data.name is string && data.name.size() > 0 && data.name.size() <= 200 &&
         data.defaultLanguage in ['en', 'ta'] &&
+        (!('logoUrl' in data) || data.logoUrl == null ||
+          (data.logoUrl is string && data.logoUrl.size() <= 1000 &&
+           (data.logoUrl == '' || data.logoUrl.matches('^https://.*')))) &&
         (!('monthlyDuesAmount' in data) || (data.monthlyDuesAmount is number && data.monthlyDuesAmount >= 0 && data.monthlyDuesAmount <= 1000000)) &&
         (!('latestVersionCode' in data) || (data.latestVersionCode is int && data.latestVersionCode >= 1 && data.latestVersionCode <= 1000000)) &&
         (!('latestVersionName' in data) || (data.latestVersionName is string && data.latestVersionName.size() <= 40)) &&
@@ -216,7 +219,12 @@ service cloud.firestore {
     // Churches collection
     match /churches/{churchId} {
       allow read: if true;
-      allow create, update: if isSuperAdmin() && isValidChurchConfig(request.resource.data);
+      allow create: if isSuperAdmin() && isValidChurchConfig(request.resource.data);
+      allow update: if (
+        isSuperAdmin() ||
+        (isPastorOrAdmin(churchId) &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['logoUrl', 'updatedAt']))
+      ) && isValidChurchConfig(request.resource.data);
       allow delete: if isSuperAdmin();
 
       // Atomic sequential counters for GRACE AG IDs & receipt numbers
@@ -294,9 +302,27 @@ service cloud.firestore {
                         hasMatchingPastorInvite() &&
                         request.resource.data.role == 'PASTOR' &&
                         request.resource.data.accountStatus == 'APPROVED') ||
-                       isPastorOrAdmin(resource.data.churchId);
+                       (isSuperAdmin() &&
+                        resource.data.churchId == getUserData().churchId &&
+                        request.resource.data.churchId == resource.data.churchId &&
+                        request.resource.data.role in ['BELIEVER', 'PASTOR', 'SUPER_ADMIN'] &&
+                        request.resource.data.accountStatus in ['PENDING', 'APPROVED', 'SUSPENDED', 'REJECTED'] &&
+                        (userId == request.auth.uid || resource.data.role != 'SUPER_ADMIN')) ||
+                       (isPastorOrAdmin(resource.data.churchId) &&
+                        !isSuperAdmin() &&
+                        userId != request.auth.uid &&
+                        resource.data.role == 'BELIEVER' &&
+                        request.resource.data.role == 'BELIEVER' &&
+                        request.resource.data.churchId == resource.data.churchId &&
+                        request.resource.data.accountStatus in ['PENDING', 'APPROVED', 'SUSPENDED', 'REJECTED']);
 
-      allow delete: if isSuperAdmin();
+      allow delete: if (isSuperAdmin() &&
+                        resource.data.churchId == getUserData().churchId &&
+                        userId != request.auth.uid &&
+                        resource.data.role != 'SUPER_ADMIN') ||
+                       (isPastorOrAdmin(resource.data.churchId) &&
+                        userId != request.auth.uid &&
+                        resource.data.role == 'BELIEVER');
     }
 
     // Pre-provisioned Pastor invites created by Super Admin
@@ -332,7 +358,7 @@ service cloud.firestore {
                         request.resource.data.profilePhotoUrl == null ||
                         (request.resource.data.profilePhotoUrl is string &&
                          request.resource.data.profilePhotoUrl.size() <= 200000));
-      allow delete: if isSuperAdmin();
+      allow delete: if isSuperAdmin() || isPastorOrAdmin(resource.data.churchId);
     }
 
     // Exact-match believer lookup index (id_<MEMBERSHIP_ID>, phone_<10_DIGITS>) so family heads
@@ -378,9 +404,29 @@ service cloud.firestore {
                            (resource.data.headUid == request.auth.uid &&
                             request.resource.data.headUid in request.resource.data.linkedMemberUids)) &&
                           (request.resource.data.sharedSubscriptionStatus in ['PENDING', 'PENDING_VERIFICATION'] ||
-                           request.resource.data.sharedSubscriptionStatus == resource.data.sharedSubscriptionStatus))
+                           request.resource.data.sharedSubscriptionStatus == resource.data.sharedSubscriptionStatus)) ||
+                         (isAuthenticated() &&
+                          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                          getUserData().churchId == resource.data.churchId &&
+                          !(request.auth.uid in resource.data.linkedMemberUids) &&
+                          request.resource.data.familyId == resource.data.familyId &&
+                          request.resource.data.churchId == resource.data.churchId &&
+                          request.resource.data.headUid == resource.data.headUid &&
+                          request.resource.data.sharedSubscriptionStatus == resource.data.sharedSubscriptionStatus &&
+                          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['linkedMemberUids', 'dependentMembers', 'updatedAt']) &&
+                          request.resource.data.linkedMemberUids.hasAll(resource.data.linkedMemberUids) &&
+                          request.resource.data.linkedMemberUids.size() == resource.data.linkedMemberUids.size() + 1 &&
+                          request.auth.uid in request.resource.data.linkedMemberUids &&
+                          request.resource.data.dependentMembers.hasAll(resource.data.dependentMembers) &&
+                          request.resource.data.dependentMembers.size() >= resource.data.dependentMembers.size() &&
+                          request.resource.data.dependentMembers.size() <= resource.data.dependentMembers.size() + 1)
                        ) && isValidFamily(request.resource.data);
-      allow delete: if isSuperAdmin();
+      allow delete: if isSuperAdmin() ||
+                       isPastorOrAdmin(resource.data.churchId) ||
+                       (isAuthenticated() &&
+                        resource.data.headUid == request.auth.uid &&
+                        resource.data.linkedMemberUids.size() <= 1 &&
+                        resource.data.dependentMembers.size() == 0);
     }
 
     // Membership applications
@@ -390,7 +436,7 @@ service cloud.firestore {
       allow create: if isAuthenticated() && request.resource.data.uid == request.auth.uid;
       allow update: if isPastorOrAdmin(resource.data.churchId) ||
                        (isOwner(resource.data.uid) && resource.data.status == 'PENDING');
-      allow delete: if isSuperAdmin();
+      allow delete: if isSuperAdmin() || isPastorOrAdmin(resource.data.churchId);
     }
 
     // Announcements
@@ -425,7 +471,7 @@ service cloud.firestore {
                        isValidPrayerRequest(request.resource.data);
       allow update: if (isOwner(resource.data.uid) || isPastorOrAdmin(resource.data.churchId)) &&
                        isValidPrayerRequest(request.resource.data);
-      allow delete: if isSuperAdmin();
+      allow delete: if isSuperAdmin() || isPastorOrAdmin(resource.data.churchId);
     }
 
     // Voluntary Offerings (believers submit PENDING; Pastor/Admin verifies SUCCESS/FAILED)
@@ -519,7 +565,7 @@ service cloud.firestore {
       allow update: if isPastorOrAdmin(resource.data.churchId) &&
                        isPastorOrAdmin(request.resource.data.churchId) &&
                        isValidPastoralCareAlert(request.resource.data);
-      allow delete: if isSuperAdmin();
+      allow delete: if isSuperAdmin() || isPastorOrAdmin(resource.data.churchId);
     }
 
     // Privacy-safe Church Family Birthdays & Wishes (visible to all authenticated members; no phone/address/birth year)

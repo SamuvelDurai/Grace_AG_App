@@ -75,6 +75,13 @@ import com.example.ui.theme.TextDeepNavy
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSlate
 import com.example.ui.theme.TextWhite
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material.icons.filled.PersonSearch
+import com.example.core.model.BelieverMember
+import com.example.presentation.member.HOUSEHOLD_RELATIONSHIP_ROLES
+import com.example.ui.theme.SoftBlueContainer
+import com.example.ui.theme.SuccessGreen
+import com.example.ui.theme.SuccessGreenContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,6 +119,12 @@ fun NewBelieverRegistrationScreen(
   var spouseName by remember { mutableStateOf("") }
   var familyName by remember { mutableStateOf("") }
   var familyMembers by remember { mutableStateOf<List<com.example.core.model.FamilyMemberEntry>>(emptyList()) }
+  var familySetupMode by remember { mutableStateOf("INDIVIDUAL") } // INDIVIDUAL, JOIN_EXISTING, CREATE_HEAD
+  var joinHeadSearchQuery by remember { mutableStateOf("") }
+  var isSearchingJoinHead by remember { mutableStateOf(false) }
+  var joinHeadError by remember { mutableStateOf<String?>(null) }
+  var matchedJoinHead by remember { mutableStateOf<BelieverMember?>(null) }
+  var joinRelationshipRole by remember { mutableStateOf("Spouse") }
   var ministryGroup by remember { mutableStateOf("") }
 
   val coroutineScope = rememberCoroutineScope()
@@ -520,7 +533,7 @@ fun NewBelieverRegistrationScreen(
             onValueChange = { ministryGroup = it },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Preferred Area Cell / Ministry (Optional)", color = TextSlate) },
-            placeholder = { Text("e.g., Choir, Youth, Anna Nagar Care Cell", color = TextMuted) },
+            placeholder = { Text("Enter ministry or care cell name", color = TextMuted) },
             singleLine = true,
             colors = fieldColors
           )
@@ -529,7 +542,7 @@ fun NewBelieverRegistrationScreen(
 
       Spacer(modifier = Modifier.height(16.dp))
 
-      // Household / Family Members Card (1 Subscription per Family)
+      // Household / Family Setup Card (Individual, Join Existing Family, or Start New Household)
       Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -537,27 +550,276 @@ fun NewBelieverRegistrationScreen(
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         border = BorderStroke(1.dp, SoftBlueBorder)
       ) {
-        Column(modifier = Modifier.padding(18.dp)) {
+        Column(
+          modifier = Modifier.padding(18.dp),
+          verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
           Text(
-            text = "Household & Family Members (Optional)",
+            text = "Household & Family Setup",
             style = MaterialTheme.typography.titleMedium.copy(
               fontWeight = FontWeight.Bold,
               color = TextDeepNavy
             )
           )
-          Spacer(modifier = Modifier.height(10.dp))
-          com.example.presentation.member.FamilyMembersSection(
-            familyName = familyName,
-            onFamilyNameChange = { familyName = it },
-            familyMembers = familyMembers,
-            onAddMember = { entry -> familyMembers = familyMembers + entry },
-            onUpdateMember = { entry ->
-              familyMembers = familyMembers.map { if (it.id == entry.id) entry else it }
-            },
-            onRemoveMember = { id ->
-              familyMembers = familyMembers.filterNot { it.id == id }
-            }
+          Text(
+            text = "Choose how you belong to a church household. Only one Family Head is needed per household.",
+            style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
           )
+
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            listOf(
+              "INDIVIDUAL" to "Individual / Later",
+              "JOIN_EXISTING" to "Join Existing Family",
+              "CREATE_HEAD" to "Start New Family (Head)"
+            ).forEach { (modeKey, label) ->
+              val selected = familySetupMode == modeKey
+              FilterChip(
+                selected = selected,
+                onClick = {
+                  familySetupMode = modeKey
+                  validationError = null
+                  joinHeadError = null
+                },
+                label = {
+                  Text(
+                    text = label,
+                    color = if (selected) TextWhite else TextDeepNavy,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 12.sp
+                  )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = ClassicChurchBlue,
+                  selectedLabelColor = TextWhite,
+                  containerColor = SurfaceWhite,
+                  labelColor = TextDeepNavy
+                ),
+                border = FilterChipDefaults.filterChipBorder(
+                  enabled = true,
+                  selected = selected,
+                  borderColor = SoftBlueBorder,
+                  selectedBorderColor = ClassicChurchBlue
+                ),
+                modifier = Modifier.testTag("reg_family_mode_${modeKey.lowercase()}")
+              )
+            }
+          }
+
+          when (familySetupMode) {
+            "INDIVIDUAL" -> {
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SoftBlueContainer,
+                border = BorderStroke(1.dp, SoftBlueBorder),
+                modifier = Modifier.fillMaxWidth()
+              ) {
+                Text(
+                  text = "You will register as an Individual believer (not a duplicate Household Head). You can join a family or start a household anytime from your Profile.",
+                  style = MaterialTheme.typography.bodySmall.copy(color = TextDeepNavy),
+                  modifier = Modifier.padding(12.dp)
+                )
+              }
+            }
+
+            "JOIN_EXISTING" -> {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+              ) {
+                OutlinedTextField(
+                  value = joinHeadSearchQuery,
+                  onValueChange = {
+                    joinHeadSearchQuery = it
+                    joinHeadError = null
+                  },
+                  label = { Text("Family Head's Member ID or Phone *", color = TextSlate, fontSize = 12.sp) },
+                  placeholder = { Text("Enter Membership ID or mobile number", color = TextMuted) },
+                  singleLine = true,
+                  modifier = Modifier
+                    .weight(1f)
+                    .testTag("reg_join_family_search_input"),
+                  colors = fieldColors
+                )
+                Button(
+                  onClick = {
+                    joinHeadError = null
+                    if (joinHeadSearchQuery.isBlank()) {
+                      joinHeadError = "Enter your Family Head's Membership ID or 10-digit phone number."
+                      return@Button
+                    }
+                    isSearchingJoinHead = true
+                    coroutineScope.launch {
+                      val res = viewModel.lookupFamilyHeadByIdOrPhone(
+                        query = joinHeadSearchQuery,
+                        churchId = currentProfile?.churchId?.ifBlank { "church_main" } ?: "church_main"
+                      )
+                      isSearchingJoinHead = false
+                      res.onSuccess { found ->
+                        when {
+                          found == null -> {
+                            matchedJoinHead = null
+                            joinHeadError = "No registered member found with that Membership ID or Phone."
+                          }
+                          found.uid == currentProfile?.uid -> {
+                            matchedJoinHead = null
+                            joinHeadError = "You cannot join your own account. Enter your Family Head's ID or phone."
+                          }
+                          else -> matchedJoinHead = found
+                        }
+                      }.onFailure { err ->
+                        joinHeadError = com.example.core.util.FriendlyErrorMessage.from(err, "Unable to search right now. Please try again.")
+                      }
+                    }
+                  },
+                  enabled = !isSearchingJoinHead,
+                  colors = ButtonDefaults.buttonColors(
+                    containerColor = ClassicChurchBlue,
+                    contentColor = TextWhite
+                  ),
+                  shape = RoundedCornerShape(10.dp),
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("reg_join_family_lookup_button")
+                ) {
+                  if (isSearchingJoinHead) {
+                    CircularProgressIndicator(
+                      color = TextWhite,
+                      strokeWidth = 2.dp,
+                      modifier = Modifier.size(16.dp)
+                    )
+                  } else {
+                    Icon(
+                      imageVector = Icons.Default.PersonSearch,
+                      contentDescription = "Search Family Head",
+                      tint = TextWhite,
+                      modifier = Modifier.size(18.dp)
+                    )
+                  }
+                }
+              }
+
+              if (!joinHeadError.isNullOrBlank()) {
+                Surface(
+                  shape = RoundedCornerShape(8.dp),
+                  color = ErrorRedContainer,
+                  border = BorderStroke(1.dp, ErrorRed),
+                  modifier = Modifier.fillMaxWidth()
+                ) {
+                  Text(
+                    text = joinHeadError!!,
+                    color = ErrorRed,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.padding(10.dp)
+                  )
+                }
+              }
+
+              if (matchedJoinHead != null) {
+                val head = matchedJoinHead!!
+                val targetFamName = head.familyName.ifBlank { "${head.fullName} Family" }
+                val targetFamId = head.familyId.ifBlank { "fam_${head.uid}" }
+                Surface(
+                  shape = RoundedCornerShape(12.dp),
+                  color = SuccessGreenContainer,
+                  border = BorderStroke(1.dp, SuccessGreen),
+                  modifier = Modifier.fillMaxWidth()
+                ) {
+                  Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    MemberAvatar(
+                      photoUrl = head.profilePhotoUrl,
+                      displayName = head.fullName,
+                      size = 42.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = targetFamName,
+                        fontWeight = FontWeight.Bold,
+                        color = TextDeepNavy,
+                        fontSize = 14.sp
+                      )
+                      Text(
+                        text = "Head: ${head.fullName} • ${head.membershipId}",
+                        color = SuccessGreen,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp
+                      )
+                      Text(
+                        text = "Family ID: $targetFamId",
+                        color = TextSlate,
+                        fontSize = 11.sp
+                      )
+                    }
+                  }
+                }
+
+                Text(
+                  text = "Your Role in this Family *",
+                  style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = TextDeepNavy
+                  )
+                )
+                Row(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                  HOUSEHOLD_RELATIONSHIP_ROLES.forEach { role ->
+                    val selected = joinRelationshipRole == role
+                    FilterChip(
+                      selected = selected,
+                      onClick = { joinRelationshipRole = role },
+                      label = {
+                        Text(
+                          text = role,
+                          color = if (selected) TextWhite else TextDeepNavy,
+                          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        )
+                      },
+                      colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = ClassicChurchBlue,
+                        selectedLabelColor = TextWhite,
+                        containerColor = SurfaceWhite,
+                        labelColor = TextDeepNavy
+                      ),
+                      border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selected,
+                        borderColor = SoftBlueBorder,
+                        selectedBorderColor = ClassicChurchBlue
+                      )
+                    )
+                  }
+                }
+              }
+            }
+
+            else -> {
+              com.example.presentation.member.FamilyMembersSection(
+                familyName = familyName,
+                onFamilyNameChange = { familyName = it },
+                familyMembers = familyMembers,
+                onAddMember = { entry -> familyMembers = familyMembers + entry },
+                onUpdateMember = { entry ->
+                  familyMembers = familyMembers.map { if (it.id == entry.id) entry else it }
+                },
+                onRemoveMember = { id ->
+                  familyMembers = familyMembers.filterNot { it.id == id }
+                }
+              )
+            }
+          }
         }
       }
 
@@ -572,8 +834,13 @@ fun NewBelieverRegistrationScreen(
             dateOfBirth.isBlank() -> validationError = "Please enter your date of birth (DD/MM/YYYY)."
             gender.isBlank() -> validationError = "Please select your gender."
             address.isBlank() -> validationError = "Please enter your residential address."
+            familySetupMode == "JOIN_EXISTING" && matchedJoinHead == null ->
+              validationError = "Please search and select your Family Head, or switch to 'Individual / Later'."
             else -> {
               validationError = null
+              val targetHead = matchedJoinHead
+              val joinFamId = targetHead?.let { it.familyId.ifBlank { "fam_${it.uid}" } }.orEmpty()
+              val joinFamName = targetHead?.let { it.familyName.ifBlank { "${it.fullName} Family" } }.orEmpty()
               viewModel.registerNewBeliever(
                 fullName = fullName,
                 phoneInput = phoneInput,
@@ -588,10 +855,14 @@ fun NewBelieverRegistrationScreen(
                 fatherName = fatherName,
                 motherName = motherName,
                 spouseName = spouseName,
-                familyName = familyName,
-                familyMembers = familyMembers,
+                familyName = if (familySetupMode == "CREATE_HEAD") familyName else "",
+                familyMembers = if (familySetupMode == "CREATE_HEAD") familyMembers else emptyList(),
                 ministryGroup = ministryGroup,
                 profilePhotoUrl = selectedPhotoUri,
+                familySetupMode = familySetupMode,
+                joinTargetFamilyId = joinFamId,
+                joinTargetFamilyName = joinFamName,
+                joinRelationshipRole = joinRelationshipRole,
                 onComplete = onRegistrationSubmitted
               )
             }

@@ -29,9 +29,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FilterList
@@ -72,14 +75,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.model.AccountStatus
 import com.example.core.model.BelieverMember
 import com.example.core.model.FamilyMemberEntry
 import com.example.core.model.MembershipApplication
 import com.example.core.model.UserProfile
+import com.example.core.model.UserRole
 import com.example.core.util.CsvExportHelper
 import com.example.core.util.ProfilePhotoHelper
 import com.example.core.util.launchActivitySafely
 import com.example.data.admin.ChurchAdminRepository
+import com.example.data.family.FamilyRepository
 import com.example.data.member.MemberRepository
 import com.example.presentation.common.MemberAvatar
 import com.example.presentation.common.MemberPhotoPreviewDialog
@@ -104,6 +110,7 @@ import kotlinx.coroutines.withContext
 fun PastorMembersScreen(
   memberRepository: MemberRepository,
   currentPastorUid: String,
+  currentPastorName: String = "Senior Pastor",
   churchId: String = "church_main",
   churchAdminRepository: ChurchAdminRepository? = null,
   modifier: Modifier = Modifier
@@ -117,6 +124,26 @@ fun PastorMembersScreen(
   }.collectAsState(initial = emptyList())
   val allFamilies by memberRepository.familyRepository.observeAllFamilies(resolvedChurchId).collectAsState(initial = emptyList())
   val pendingApplications by memberRepository.observePendingApplications(resolvedChurchId).collectAsState(initial = emptyList())
+
+  val userByUid = remember(managedUsers) {
+    managedUsers.associateBy { it.uid }
+  }
+  val suspendedBelieverUsers = remember(managedUsers, currentPastorUid) {
+    managedUsers.filter {
+      it.userRole == UserRole.BELIEVER &&
+        it.uid != currentPastorUid &&
+        (it.status == AccountStatus.SUSPENDED || it.status == AccountStatus.REJECTED)
+    }
+  }
+  val pendingBelieverUsersWithoutApp = remember(managedUsers, pendingApplications, currentPastorUid) {
+    val appUids = pendingApplications.map { it.uid }.toSet()
+    managedUsers.filter {
+      it.userRole == UserRole.BELIEVER &&
+        it.uid != currentPastorUid &&
+        it.status == AccountStatus.PENDING &&
+        it.uid !in appUids
+    }
+  }
 
   val userPhotoByUid = remember(managedUsers) {
     managedUsers.associate { it.uid to it.photoUrl }
@@ -139,7 +166,7 @@ fun PastorMembersScreen(
   }
 
   var searchQuery by remember { mutableStateOf("") }
-  var selectedFilter by remember { mutableStateOf("ALL") } // ALL, PENDING, BAPTIZED
+  var selectedFilter by remember { mutableStateOf("ALL") } // ALL, PENDING, SUSPENDED, BAPTIZED
 
   var reviewingApplication by remember { mutableStateOf<MembershipApplication?>(null) }
   var selectedMemberDetail by remember { mutableStateOf<BelieverMember?>(null) }
@@ -149,6 +176,54 @@ fun PastorMembersScreen(
   var showRejectDialog by remember { mutableStateOf(false) }
 
   var isProcessingAppAction by remember { mutableStateOf(false) }
+  var deletingBelieverUser by remember { mutableStateOf<UserProfile?>(null) }
+  var isDeletingBelieverUser by remember { mutableStateOf(false) }
+
+  fun resolveBelieverUserProfile(member: BelieverMember): UserProfile {
+    val existing = userByUid[member.uid]
+    if (existing != null) return existing
+    val inferredStatus = when (member.membershipStatus.uppercase()) {
+      "SUSPENDED" -> AccountStatus.SUSPENDED.name
+      "REJECTED" -> AccountStatus.REJECTED.name
+      "PENDING" -> AccountStatus.PENDING.name
+      else -> AccountStatus.APPROVED.name
+    }
+    return UserProfile(
+      uid = member.uid,
+      displayName = member.fullName,
+      phoneNumber = member.phoneNumber,
+      email = member.email,
+      role = UserRole.BELIEVER.name,
+      churchId = member.churchId.ifBlank { resolvedChurchId },
+      accountStatus = inferredStatus,
+      membershipId = member.membershipId,
+      familyId = member.effectiveFamilyId(),
+      photoUrl = member.profilePhotoUrl
+    )
+  }
+
+  fun performAccountStatusUpdate(targetUser: UserProfile, nextStatus: AccountStatus) {
+    val adminRepo = churchAdminRepository ?: return
+    coroutineScope.launch {
+      val res = adminRepo.updateMemberAccountStatus(
+        uid = targetUser.uid,
+        status = nextStatus,
+        actorName = currentPastorName,
+        churchId = resolvedChurchId
+      )
+      res.onSuccess {
+        val label = when (nextStatus) {
+          AccountStatus.APPROVED -> "approved"
+          AccountStatus.SUSPENDED -> "suspended"
+          AccountStatus.REJECTED -> "rejected"
+          AccountStatus.PENDING -> "set to pending"
+        }
+        Toast.makeText(context, "${targetUser.displayName.ifBlank { "Member" }} $label", Toast.LENGTH_SHORT).show()
+      }.onFailure { err ->
+        Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to update account status. Please try again."), Toast.LENGTH_LONG).show()
+      }
+    }
+  }
 
   val pastorPhotoPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.PickVisualMedia()
@@ -170,7 +245,7 @@ fun PastorMembersScreen(
             }
             Toast.makeText(context, "Updated photo for ${target.fullName}", Toast.LENGTH_SHORT).show()
           }.onFailure { err ->
-            Toast.makeText(context, err.localizedMessage ?: "Failed to save member photo", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to save member photo. Please try again."), Toast.LENGTH_LONG).show()
           }
         } else {
           isUploadingMemberPhoto = false
@@ -199,6 +274,77 @@ fun PastorMembersScreen(
         )
       },
       onDismiss = { if (!isUploadingMemberPhoto) photoPreviewTarget = null }
+    )
+  }
+
+  if (deletingBelieverUser != null && churchAdminRepository != null) {
+    val target = deletingBelieverUser!!
+    AlertDialog(
+      onDismissRequest = { if (!isDeletingBelieverUser) deletingBelieverUser = null },
+      containerColor = SurfaceWhite,
+      title = {
+        Text(
+          text = "Permanently Delete User?",
+          style = MaterialTheme.typography.titleMedium.copy(
+            fontWeight = FontWeight.Bold,
+            color = ErrorRed
+          )
+        )
+      },
+      text = {
+        Text(
+          text = "Permanently delete ${target.displayName.ifBlank { target.email.ifBlank { target.uid } }} and remove their membership profile, application, family link, and directory records? This action cannot be undone.",
+          style = MaterialTheme.typography.bodyMedium.copy(color = TextSlate)
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            isDeletingBelieverUser = true
+            coroutineScope.launch {
+              val res = churchAdminRepository.permanentlyDeleteUser(
+                targetUser = target,
+                actorName = currentPastorName,
+                actorRole = UserRole.PASTOR,
+                churchId = resolvedChurchId
+              )
+              isDeletingBelieverUser = false
+              deletingBelieverUser = null
+              if (selectedMemberDetail?.uid == target.uid) {
+                selectedMemberDetail = null
+              }
+              res.onSuccess {
+                Toast.makeText(context, "${target.displayName.ifBlank { "User" }} permanently deleted.", Toast.LENGTH_SHORT).show()
+              }.onFailure { err ->
+                Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to permanently delete user. Please try again."), Toast.LENGTH_LONG).show()
+              }
+            }
+          },
+          enabled = !isDeletingBelieverUser,
+          colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = TextWhite),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("confirm_pastor_delete_user_button")
+        ) {
+          Text(
+            text = if (isDeletingBelieverUser) "Deleting..." else "Delete Permanently",
+            color = TextWhite,
+            fontWeight = FontWeight.Bold
+          )
+        }
+      },
+      dismissButton = {
+        OutlinedButton(
+          onClick = { deletingBelieverUser = null },
+          enabled = !isDeletingBelieverUser,
+          border = BorderStroke(1.dp, SoftBlueBorder),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+          Text("Cancel", color = TextDeepNavy, fontWeight = FontWeight.SemiBold)
+        }
+      }
     )
   }
 
@@ -277,7 +423,7 @@ fun PastorMembersScreen(
                 Toast.makeText(context, "${app.fullName} approved (${it.membershipId})", Toast.LENGTH_SHORT).show()
                 reviewingApplication = null
               }.onFailure { err ->
-                Toast.makeText(context, err.localizedMessage ?: "Failed to approve application", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to approve application. Please try again."), Toast.LENGTH_LONG).show()
               }
             }
           },
@@ -328,7 +474,7 @@ fun PastorMembersScreen(
             onValueChange = { rejectionNote = it },
             placeholder = {
               Text(
-                "e.g. Please verify address with church office",
+                "Enter a brief reason for the applicant",
                 color = com.example.ui.theme.TextMuted
               )
             },
@@ -360,7 +506,7 @@ fun PastorMembersScreen(
                 reviewingApplication = null
                 rejectionNote = ""
               }.onFailure { err ->
-                Toast.makeText(context, err.localizedMessage ?: "Failed to reject application", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to reject application. Please try again."), Toast.LENGTH_LONG).show()
               }
             }
           },
@@ -390,14 +536,11 @@ fun PastorMembersScreen(
   // Member Detail Sheet
   if (selectedMemberDetail != null) {
     val m = members.firstOrNull { it.uid == selectedMemberDetail!!.uid } ?: selectedMemberDetail!!
-    val resolvedFamily = allFamilies.firstOrNull { fam ->
-      fam.familyId == m.effectiveFamilyId() ||
-        m.uid in fam.linkedMemberUids ||
-        fam.headUid == m.uid
-    }
+    val resolvedFamily = FamilyRepository.resolveBestFamilyForMember(allFamilies, m.uid, m.familyId)
     val activeFamilyId = resolvedFamily?.familyId?.ifBlank { m.effectiveFamilyId() } ?: m.effectiveFamilyId()
-    val activeFamilyName = resolvedFamily?.resolvedFamilyName() ?: m.effectiveFamilyName()
-    val householdCount = resolvedFamily?.totalHouseholdCount() ?: m.totalFamilyMembersCount()
+    val activeFamilyName = resolvedFamily?.resolvedFamilyName()
+      ?: m.familyName.ifBlank { "${m.fullName.ifBlank { "Member" }} Family" }
+    val householdCount = resolvedFamily?.totalHouseholdCount() ?: if (m.familyId.isBlank()) 1 else m.totalFamilyMembersCount()
     val rosterEntries = remember(resolvedFamily, m.familyMembers) {
       val headId = resolvedFamily?.headUid.orEmpty()
       val list = resolvedFamily?.dependentMembers ?: m.familyMembers
@@ -431,7 +574,7 @@ fun PastorMembersScreen(
             res.onSuccess {
               Toast.makeText(context, "${targetMember.fullName} connected as $role", Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
-              Toast.makeText(context, err.localizedMessage ?: "Failed to connect believer", Toast.LENGTH_LONG).show()
+              Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to connect believer. Please try again."), Toast.LENGTH_LONG).show()
             }
           }
         },
@@ -442,7 +585,7 @@ fun PastorMembersScreen(
             res.onSuccess {
               Toast.makeText(context, "${entry.name} added to family", Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
-              Toast.makeText(context, err.localizedMessage ?: "Failed to add dependent", Toast.LENGTH_LONG).show()
+              Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to add family member. Please try again."), Toast.LENGTH_LONG).show()
             }
           }
         }
@@ -467,7 +610,7 @@ fun PastorMembersScreen(
             res.onSuccess {
               Toast.makeText(context, "${targetEntry.name}'s role updated to $newRole", Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
-              Toast.makeText(context, err.localizedMessage ?: "Failed to update role", Toast.LENGTH_LONG).show()
+              Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to update role. Please try again."), Toast.LENGTH_LONG).show()
             }
           }
         }
@@ -601,7 +744,7 @@ fun PastorMembersScreen(
                       res.onSuccess {
                         Toast.makeText(context, "${fm.name} unlinked from family", Toast.LENGTH_SHORT).show()
                       }.onFailure { err ->
-                        Toast.makeText(context, err.localizedMessage ?: "Failed to remove member", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to remove member. Please try again."), Toast.LENGTH_SHORT).show()
                       }
                     }
                   },
@@ -688,7 +831,7 @@ fun PastorMembersScreen(
                   selectedMemberDetail = updated
                   Toast.makeText(context, "Family assignment saved (${updated.familyId})", Toast.LENGTH_SHORT).show()
                 }.onFailure { err ->
-                  Toast.makeText(context, err.localizedMessage ?: "Failed to update family", Toast.LENGTH_LONG).show()
+                  Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to update family. Please try again."), Toast.LENGTH_LONG).show()
                 }
               }
             },
@@ -704,6 +847,71 @@ fun PastorMembersScreen(
               color = ClassicChurchBlue,
               fontWeight = FontWeight.Bold
             )
+          }
+
+          val detailAccount = resolveBelieverUserProfile(m)
+          val canPastorManageAccount = churchAdminRepository != null &&
+            detailAccount.uid.isNotBlank() &&
+            detailAccount.uid != currentPastorUid &&
+            detailAccount.userRole == UserRole.BELIEVER
+          if (canPastorManageAccount) {
+            HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 6.dp))
+            Text(
+              text = "Account Access Control (${detailAccount.status.name})",
+              fontWeight = FontWeight.Bold,
+              color = TextDeepNavy,
+              fontSize = 13.sp
+            )
+            val isDetailApproved = detailAccount.status == AccountStatus.APPROVED
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              Button(
+                onClick = {
+                  val nextStatus = if (isDetailApproved) AccountStatus.SUSPENDED else AccountStatus.APPROVED
+                  performAccountStatusUpdate(detailAccount, nextStatus)
+                },
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = if (isDetailApproved) ErrorRed else SuccessGreen,
+                  contentColor = TextWhite
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                  .weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("pastor_detail_status_toggle_${detailAccount.uid}")
+              ) {
+                Text(
+                  text = if (isDetailApproved) "Suspend" else "Approve",
+                  color = TextWhite,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 12.sp
+                )
+              }
+              OutlinedButton(
+                onClick = { deletingBelieverUser = detailAccount },
+                border = BorderStroke(1.dp, ErrorRed),
+                colors = ButtonDefaults.outlinedButtonColors(
+                  containerColor = SurfaceWhite,
+                  contentColor = ErrorRed
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                  .weight(1f)
+                  .heightIn(min = 48.dp)
+                  .testTag("pastor_detail_delete_user_${detailAccount.uid}")
+              ) {
+                Icon(
+                  imageVector = Icons.Default.DeleteForever,
+                  contentDescription = null,
+                  tint = ErrorRed,
+                  modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Delete", color = ErrorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+              }
+            }
           }
         }
       },
@@ -767,7 +975,7 @@ fun PastorMembersScreen(
           )
         )
         Text(
-          text = "${members.size} active • ${pendingApplications.size} pending",
+          text = "${members.size} members • ${pendingApplications.size + pendingBelieverUsersWithoutApp.size} pending • ${suspendedBelieverUsers.size} suspended",
           style = MaterialTheme.typography.labelSmall.copy(color = TextSlate)
         )
       }
@@ -854,11 +1062,31 @@ fun PastorMembersScreen(
       )
 
       FilterChip(
+        selected = selectedFilter == "FAMILIES",
+        onClick = { selectedFilter = "FAMILIES" },
+        label = {
+          Text(
+            "Families (${allFamilies.size})",
+            fontWeight = if (selectedFilter == "FAMILIES") FontWeight.Bold else FontWeight.Medium,
+            color = if (selectedFilter == "FAMILIES") ClassicChurchBlue else TextDeepNavy
+          )
+        },
+        colors = chipColors,
+        border = FilterChipDefaults.filterChipBorder(
+          enabled = true,
+          selected = selectedFilter == "FAMILIES",
+          borderColor = SoftBlueBorder,
+          selectedBorderColor = ClassicChurchBlue
+        ),
+        modifier = Modifier.testTag("pastor_filter_families")
+      )
+
+      FilterChip(
         selected = selectedFilter == "PENDING",
         onClick = { selectedFilter = "PENDING" },
         label = {
           Text(
-            "Pending Apps (${pendingApplications.size})",
+            "Pending (${pendingApplications.size + pendingBelieverUsersWithoutApp.size})",
             fontWeight = if (selectedFilter == "PENDING") FontWeight.Bold else FontWeight.Medium,
             color = if (selectedFilter == "PENDING") ClassicChurchBlue else TextDeepNavy
           )
@@ -870,6 +1098,26 @@ fun PastorMembersScreen(
           borderColor = SoftBlueBorder,
           selectedBorderColor = ClassicChurchBlue
         )
+      )
+
+      FilterChip(
+        selected = selectedFilter == "SUSPENDED",
+        onClick = { selectedFilter = "SUSPENDED" },
+        label = {
+          Text(
+            "Suspended (${suspendedBelieverUsers.size})",
+            fontWeight = if (selectedFilter == "SUSPENDED") FontWeight.Bold else FontWeight.Medium,
+            color = if (selectedFilter == "SUSPENDED") ClassicChurchBlue else TextDeepNavy
+          )
+        },
+        colors = chipColors,
+        border = FilterChipDefaults.filterChipBorder(
+          enabled = true,
+          selected = selectedFilter == "SUSPENDED",
+          borderColor = SoftBlueBorder,
+          selectedBorderColor = ClassicChurchBlue
+        ),
+        modifier = Modifier.testTag("pastor_filter_suspended")
       )
 
       FilterChip(
@@ -892,13 +1140,22 @@ fun PastorMembersScreen(
       )
     }
 
-    // List of Members or Applications
-    if (selectedFilter == "PENDING") {
+    // List of Families, Members, Pending Applications/Users, or Suspended Accounts
+    if (selectedFilter == "FAMILIES") {
+      PastorFamiliesTabContent(
+        allFamilies = allFamilies,
+        members = members,
+        memberPhotoByUid = memberPhotoByUid,
+        searchQuery = searchQuery,
+        churchId = resolvedChurchId,
+        memberRepository = memberRepository
+      )
+    } else if (selectedFilter == "PENDING") {
       LazyColumn(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize()
       ) {
-        if (pendingApplications.isEmpty()) {
+        if (pendingApplications.isEmpty() && pendingBelieverUsersWithoutApp.isEmpty()) {
           item {
             Box(
               modifier = Modifier
@@ -912,6 +1169,16 @@ fun PastorMembersScreen(
         }
         items(pendingApplications, key = { it.applicationId.ifBlank { it.uid } }) { app ->
           val appPhoto = ProfilePhotoHelper.resolvePhotoUrl(app.profilePhotoUrl, memberPhotoByUid[app.uid])
+          val appUser = userByUid[app.uid] ?: UserProfile(
+            uid = app.uid,
+            displayName = app.fullName,
+            phoneNumber = app.phoneNumber,
+            email = app.email,
+            role = UserRole.BELIEVER.name,
+            churchId = app.churchId.ifBlank { resolvedChurchId },
+            accountStatus = AccountStatus.PENDING.name,
+            familyId = app.familyId
+          )
           Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -919,41 +1186,237 @@ fun PastorMembersScreen(
             border = BorderStroke(1.dp, SoftBlueBorder),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
           ) {
-            Row(
-              modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              MemberAvatar(
-                photoUrl = appPhoto,
-                displayName = app.fullName,
-                size = 46.dp,
-                onClick = {
-                  photoPreviewTarget = BelieverMember(
-                    memberId = "mem_${app.uid}",
-                    uid = app.uid,
-                    churchId = app.churchId.ifBlank { resolvedChurchId },
-                    fullName = app.fullName,
-                    phoneNumber = app.phoneNumber,
-                    profilePhotoUrl = appPhoto
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                MemberAvatar(
+                  photoUrl = appPhoto,
+                  displayName = app.fullName,
+                  size = 46.dp,
+                  onClick = {
+                    photoPreviewTarget = BelieverMember(
+                      memberId = "mem_${app.uid}",
+                      uid = app.uid,
+                      churchId = app.churchId.ifBlank { resolvedChurchId },
+                      fullName = app.fullName,
+                      phoneNumber = app.phoneNumber,
+                      profilePhotoUrl = appPhoto
+                    )
+                  }
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(app.fullName, fontWeight = FontWeight.Bold, color = TextDeepNavy, fontSize = 16.sp)
+                  Text("Phone: ${app.phoneNumber}", color = TextSlate, fontSize = 13.sp)
+                  Text("Baptism: ${app.baptismStatus}", color = ClassicChurchBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                  onClick = { reviewingApplication = app },
+                  colors = ButtonDefaults.buttonColors(containerColor = ClassicChurchBlue),
+                  shape = RoundedCornerShape(8.dp)
+                ) {
+                  Text("Review", color = TextWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+              }
+              if (churchAdminRepository != null && appUser.uid != currentPastorUid && appUser.userRole == UserRole.BELIEVER) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  OutlinedButton(
+                    onClick = { performAccountStatusUpdate(appUser, AccountStatus.SUSPENDED) },
+                    border = BorderStroke(1.dp, SoftBlueBorder),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                  ) {
+                    Text("Suspend", color = TextDeepNavy, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                  }
+                  OutlinedButton(
+                    onClick = { deletingBelieverUser = appUser },
+                    border = BorderStroke(1.dp, ErrorRed),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                  ) {
+                    Text("Delete", color = ErrorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                  }
+                }
+              }
+            }
+          }
+        }
+        items(pendingBelieverUsersWithoutApp, key = { "pending_u_${it.uid}" }) { pendingUser ->
+          Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+            border = BorderStroke(1.dp, SoftBlueBorder),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+          ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                MemberAvatar(
+                  photoUrl = ProfilePhotoHelper.resolvePhotoUrl(pendingUser.photoUrl, memberPhotoByUid[pendingUser.uid]),
+                  displayName = pendingUser.displayName.ifBlank { "Believer" },
+                  size = 46.dp
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(pendingUser.displayName.ifBlank { "New Believer" }, fontWeight = FontWeight.Bold, color = TextDeepNavy, fontSize = 16.sp)
+                  if (pendingUser.phoneNumber.isNotBlank()) {
+                    Text(pendingUser.phoneNumber, color = TextSlate, fontSize = 13.sp)
+                  }
+                  if (pendingUser.email.isNotBlank()) {
+                    Text(pendingUser.email, color = TextSlate, fontSize = 12.sp)
+                  }
+                }
+                Surface(shape = RoundedCornerShape(6.dp), color = SoftBlueContainer) {
+                  Text(
+                    text = "PENDING",
+                    color = ClassicChurchBlue,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                   )
                 }
-              )
-              Spacer(modifier = Modifier.width(12.dp))
-              Column(modifier = Modifier.weight(1f)) {
-                Text(app.fullName, fontWeight = FontWeight.Bold, color = TextDeepNavy, fontSize = 16.sp)
-                Text("Phone: ${app.phoneNumber}", color = TextSlate, fontSize = 13.sp)
-                Text("Baptism: ${app.baptismStatus}", color = ClassicChurchBlue, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
               }
-              Spacer(modifier = Modifier.width(8.dp))
-              Button(
-                onClick = { reviewingApplication = app },
-                colors = ButtonDefaults.buttonColors(containerColor = ClassicChurchBlue),
-                shape = RoundedCornerShape(8.dp)
-              ) {
-                Text("Review", color = TextWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+              if (churchAdminRepository != null) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  Button(
+                    onClick = { performAccountStatusUpdate(pendingUser, AccountStatus.APPROVED) },
+                    colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = TextWhite),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                  ) {
+                    Text("Approve", color = TextWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                  }
+                  OutlinedButton(
+                    onClick = { performAccountStatusUpdate(pendingUser, AccountStatus.SUSPENDED) },
+                    border = BorderStroke(1.dp, SoftBlueBorder),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                  ) {
+                    Text("Suspend", color = TextDeepNavy, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                  }
+                  OutlinedButton(
+                    onClick = { deletingBelieverUser = pendingUser },
+                    border = BorderStroke(1.dp, ErrorRed),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp)
+                  ) {
+                    Text("Delete", color = ErrorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } else if (selectedFilter == "SUSPENDED") {
+      val filteredSuspended = suspendedBelieverUsers.filter { u ->
+        searchQuery.isBlank() ||
+          u.displayName.contains(searchQuery, ignoreCase = true) ||
+          u.membershipId.contains(searchQuery, ignoreCase = true) ||
+          u.phoneNumber.contains(searchQuery) ||
+          u.email.contains(searchQuery, ignoreCase = true)
+      }
+      LazyColumn(
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxSize()
+      ) {
+        if (filteredSuspended.isEmpty()) {
+          item {
+            Box(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(32.dp),
+              contentAlignment = Alignment.Center
+            ) {
+              Text("No suspended believer accounts", color = TextSlate)
+            }
+          }
+        }
+        items(filteredSuspended, key = { "susp_${it.uid}" }) { suspUser ->
+          Card(
+            modifier = Modifier
+              .fillMaxWidth()
+              .testTag("pastor_suspended_card_${suspUser.uid}"),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+            border = BorderStroke(1.dp, ErrorRed.copy(alpha = 0.4f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+          ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                MemberAvatar(
+                  photoUrl = ProfilePhotoHelper.resolvePhotoUrl(suspUser.photoUrl, memberPhotoByUid[suspUser.uid]),
+                  displayName = suspUser.displayName.ifBlank { "Believer" },
+                  size = 46.dp
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(suspUser.displayName.ifBlank { "Church Member" }, fontWeight = FontWeight.Bold, color = TextDeepNavy, fontSize = 16.sp)
+                  val sub = listOfNotNull(
+                    suspUser.membershipId.takeIf { it.isNotBlank() },
+                    suspUser.phoneNumber.takeIf { it.isNotBlank() },
+                    suspUser.email.takeIf { it.isNotBlank() }
+                  ).joinToString(" • ")
+                  if (sub.isNotBlank()) {
+                    Text(sub, color = TextSlate, fontSize = 12.sp)
+                  }
+                }
+                Surface(shape = RoundedCornerShape(6.dp), color = ErrorRedContainer) {
+                  Text(
+                    text = suspUser.status.name,
+                    color = ErrorRed,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                  )
+                }
+              }
+              if (churchAdminRepository != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  Button(
+                    onClick = { performAccountStatusUpdate(suspUser, AccountStatus.APPROVED) },
+                    colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = TextWhite),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                      .weight(1f)
+                      .heightIn(min = 48.dp)
+                      .testTag("pastor_reactivate_user_${suspUser.uid}")
+                  ) {
+                    Icon(imageVector = Icons.Default.CheckCircle, contentDescription = null, tint = TextWhite, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Approve / Reactivate", color = TextWhite, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                  }
+                  OutlinedButton(
+                    onClick = { deletingBelieverUser = suspUser },
+                    border = BorderStroke(1.dp, ErrorRed),
+                    colors = ButtonDefaults.outlinedButtonColors(containerColor = SurfaceWhite, contentColor = ErrorRed),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                      .weight(1f)
+                      .heightIn(min = 48.dp)
+                      .testTag("pastor_delete_user_${suspUser.uid}")
+                  ) {
+                    Icon(imageVector = Icons.Default.DeleteForever, contentDescription = null, tint = ErrorRed, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Delete Permanently", color = ErrorRed, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                  }
+                }
               }
             }
           }
@@ -986,13 +1449,25 @@ fun PastorMembersScreen(
           }
         }
         items(filteredMembers, key = { it.memberId.ifBlank { it.uid } }) { member ->
-          val memberFam = allFamilies.firstOrNull { fam ->
-            fam.familyId == member.effectiveFamilyId() ||
-              member.uid in fam.linkedMemberUids ||
-              fam.headUid == member.uid
+          val memberFam = FamilyRepository.resolveBestFamilyForMember(allFamilies, member.uid, member.familyId)
+          val famNameDisplay = when {
+            memberFam != null -> memberFam.resolvedFamilyName()
+            member.familyId.isBlank() -> "Individual (No Household)"
+            else -> member.effectiveFamilyName()
           }
-          val famNameDisplay = memberFam?.resolvedFamilyName() ?: member.effectiveFamilyName()
-          val famCountDisplay = memberFam?.totalHouseholdCount() ?: member.totalFamilyMembersCount()
+          val famCountDisplay = memberFam?.totalHouseholdCount() ?: 1
+          val memberRoleTag = when {
+            memberFam == null -> "Individual"
+            memberFam.headUid == member.uid && famCountDisplay > 1 -> "Head"
+            memberFam.headUid == member.uid -> "Solo"
+            else -> memberFam.dependentMembers.firstOrNull { it.linkedUid == member.uid }?.relationship?.ifBlank { "Member" } ?: "Member"
+          }
+          val memberAccount = resolveBelieverUserProfile(member)
+          val isApproved = memberAccount.status == AccountStatus.APPROVED
+          val canPastorManage = churchAdminRepository != null &&
+            memberAccount.uid.isNotBlank() &&
+            memberAccount.uid != currentPastorUid &&
+            memberAccount.userRole == UserRole.BELIEVER
 
           Card(
             modifier = Modifier
@@ -1000,54 +1475,148 @@ fun PastorMembersScreen(
               .clickable { selectedMemberDetail = member },
             shape = RoundedCornerShape(14.dp),
             colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-            border = BorderStroke(1.dp, SoftBlueBorder),
+            border = BorderStroke(
+              1.dp,
+              if (memberAccount.status == AccountStatus.SUSPENDED) ErrorRed.copy(alpha = 0.45f) else SoftBlueBorder
+            ),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
           ) {
-            Row(
+            Column(
               modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
-              verticalAlignment = Alignment.CenterVertically
+                .padding(16.dp)
             ) {
-              val resolvedMemberPhoto = ProfilePhotoHelper.resolvePhotoUrl(
-                member.profilePhotoUrl,
-                memberPhotoByUid[member.uid]
-              )
-              MemberAvatar(
-                photoUrl = resolvedMemberPhoto,
-                displayName = member.fullName,
-                size = 48.dp,
-                onClick = { photoPreviewTarget = member.copy(profilePhotoUrl = resolvedMemberPhoto) }
-              )
-
-              Spacer(modifier = Modifier.width(14.dp))
-
-              Column(modifier = Modifier.weight(1f)) {
-                Text(member.fullName, fontWeight = FontWeight.Bold, color = TextDeepNavy, fontSize = 16.sp)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                  Text(member.membershipId, color = ClassicChurchBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                  Text(" • ${member.phoneNumber}", color = TextSlate, fontSize = 13.sp)
-                }
-                Text(
-                  text = "$famNameDisplay • $famCountDisplay member(s)",
-                  color = TextSlate,
-                  fontSize = 11.sp
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                val resolvedMemberPhoto = ProfilePhotoHelper.resolvePhotoUrl(
+                  member.profilePhotoUrl,
+                  memberPhotoByUid[member.uid]
                 )
+                MemberAvatar(
+                  photoUrl = resolvedMemberPhoto,
+                  displayName = member.fullName,
+                  size = 48.dp,
+                  onClick = { photoPreviewTarget = member.copy(profilePhotoUrl = resolvedMemberPhoto) }
+                )
+
+                Spacer(modifier = Modifier.width(14.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                  Text(member.fullName, fontWeight = FontWeight.Bold, color = TextDeepNavy, fontSize = 16.sp)
+                  Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(member.membershipId, color = ClassicChurchBlue, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    Text(" • ${member.phoneNumber}", color = TextSlate, fontSize = 13.sp)
+                  }
+                  Text(
+                    text = if (memberFam != null) "$famNameDisplay • $memberRoleTag ($famCountDisplay)" else famNameDisplay,
+                    color = TextSlate,
+                    fontSize = 11.sp
+                  )
+                }
+
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (member.baptismStatus == "BAPTIZED") SuccessGreenContainer else SoftBlueContainer
+                  ) {
+                    Text(
+                      text = member.baptismStatus,
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        color = if (member.baptismStatus == "BAPTIZED") SuccessGreen else ClassicChurchBlue,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp
+                      ),
+                      modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                  }
+                  if (!isApproved) {
+                    Surface(
+                      shape = RoundedCornerShape(8.dp),
+                      color = if (memberAccount.status == AccountStatus.PENDING) SoftBlueContainer else ErrorRedContainer
+                    ) {
+                      Text(
+                        text = memberAccount.status.name,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                          color = if (memberAccount.status == AccountStatus.PENDING) ClassicChurchBlue else ErrorRed,
+                          fontWeight = FontWeight.Bold,
+                          fontSize = 10.sp
+                        ),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                      )
+                    }
+                  }
+                }
               }
 
-              Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = if (member.baptismStatus == "BAPTIZED") SuccessGreenContainer else SoftBlueContainer
-              ) {
-                Text(
-                  text = member.baptismStatus,
-                  style = MaterialTheme.typography.labelSmall.copy(
-                    color = if (member.baptismStatus == "BAPTIZED") SuccessGreen else ClassicChurchBlue,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 10.sp
-                  ),
-                  modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                )
+              if (canPastorManage) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                  OutlinedButton(
+                    onClick = {
+                      val nextStatus = if (isApproved) AccountStatus.SUSPENDED else AccountStatus.APPROVED
+                      performAccountStatusUpdate(memberAccount, nextStatus)
+                    },
+                    border = BorderStroke(1.dp, if (isApproved) SoftBlueBorder else SuccessGreen),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                      containerColor = if (isApproved) SurfaceWhite else SuccessGreenContainer,
+                      contentColor = if (isApproved) TextDeepNavy else SuccessGreen
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                      .weight(1f)
+                      .heightIn(min = 44.dp)
+                      .testTag("pastor_status_toggle_${memberAccount.uid}")
+                  ) {
+                    Icon(
+                      imageVector = if (isApproved) Icons.Default.Block else Icons.Default.CheckCircle,
+                      contentDescription = null,
+                      modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = when {
+                        isApproved -> "Suspend"
+                        memberAccount.status == AccountStatus.SUSPENDED -> "Reactivate"
+                        else -> "Approve"
+                      },
+                      fontWeight = FontWeight.Bold,
+                      fontSize = 12.sp
+                    )
+                  }
+
+                  OutlinedButton(
+                    onClick = { deletingBelieverUser = memberAccount },
+                    border = BorderStroke(1.dp, ErrorRed),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                      containerColor = SurfaceWhite,
+                      contentColor = ErrorRed
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                      .weight(1f)
+                      .heightIn(min = 44.dp)
+                      .testTag("pastor_delete_user_${memberAccount.uid}")
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.DeleteForever,
+                      contentDescription = null,
+                      tint = ErrorRed,
+                      modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                      text = "Delete",
+                      color = ErrorRed,
+                      fontWeight = FontWeight.Bold,
+                      fontSize = 12.sp
+                    )
+                  }
+                }
               }
             }
           }

@@ -49,7 +49,7 @@ class AuthRepository {
     val clientId = try {
       activity.getString(R.string.default_web_client_id)
     } catch (e: Exception) {
-      return Result.failure(IllegalStateException("Web Client ID configuration missing"))
+      return Result.failure(IllegalStateException("Google Sign-In is currently unavailable. Please try another sign-in option."))
     }
 
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -62,10 +62,10 @@ class AuthRepository {
         val googleIdToken = GoogleIdTokenCredential.createFrom(credential.data).idToken
         val authCredential = GoogleAuthProvider.getCredential(googleIdToken, null)
         val authResult = auth.signInWithCredential(authCredential).await()
-        val user = authResult.user ?: throw IllegalStateException("Firebase user was null after sign in")
+        val user = authResult.user ?: throw IllegalStateException("Unable to complete sign-in. Please try again.")
         Result.success(user)
       } else {
-        Result.failure(IllegalArgumentException("Unsupported credential type: ${credential.type}"))
+        Result.failure(IllegalArgumentException("Unable to complete Google Sign-In. Please try again."))
       }
     } catch (e: GetCredentialCancellationException) {
       Log.w("AuthRepository", "Google Sign-In dismissed or cancelled: ${e.message}")
@@ -135,18 +135,18 @@ class AuthRepository {
     val code = (e as? com.google.firebase.auth.FirebaseAuthException)?.errorCode
     return when (code) {
       "ERROR_OPERATION_NOT_ALLOWED" ->
-        "Mobile OTP sign-in is not yet enabled in Firebase Console (Authentication → Sign-in method → Phone)."
+        "Phone sign-in is currently unavailable. Please sign in with Google or Email."
       "ERROR_INVALID_PHONE_NUMBER" ->
-        "Invalid phone number format. Include country code (e.g. +91 9876543210)."
+        "Please enter a valid mobile number with your country code."
       "ERROR_QUOTA_EXCEEDED", "ERROR_TOO_MANY_REQUESTS" ->
-        "SMS verification limit reached temporarily. Please try again later or sign in with Google/Email."
+        "SMS verification limit reached temporarily. Please try again later or sign in with Google or Email."
       "ERROR_APP_NOT_AUTHORIZED", "ERROR_MISSING_CLIENT_IDENTIFIER", "ERROR_CAPTCHA_CHECK_FAILED" ->
-        "App verification failed (SHA-1/Play Integrity check). Please ensure Phone Auth & SHA-1/SHA-256 are enabled in Firebase Console."
+        "Phone verification is temporarily unavailable. Please try again or sign in with Google or Email."
       "ERROR_INVALID_VERIFICATION_CODE" ->
         "Incorrect 6-digit OTP code. Please check the SMS and try again."
       "ERROR_SESSION_EXPIRED" ->
         "OTP expired. Please tap Resend OTP to get a new code."
-      else -> e.localizedMessage ?: "SMS verification failed. Please check your mobile number and internet connection."
+      else -> "SMS verification failed. Please check your mobile number and internet connection."
     }
   }
 

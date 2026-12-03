@@ -1,8 +1,10 @@
 import {
   downloadCsv,
   esc,
+  fallbackDriveImageUrl,
   formatCurrency,
   formatTimestamp,
+  normalizeLogoUrl,
   openModal,
   closeModal,
   renderAvatar,
@@ -225,6 +227,13 @@ export function renderOverviewView(container, state, actions) {
               </div>
             `;
           })()}
+          <div class="switch-row">
+            <div>
+              <strong>🖼 Church Logo (Google Drive Link)</strong>
+              <div class="muted">${state.churchConfig?.logoUrl ? "Custom church logo active — synced to Android app & Web Portal" : "Using default logo — paste a Google Drive share link to update"}</div>
+            </div>
+            <button class="btn btn-outline btn-sm" id="ov-change-logo" type="button">Change Logo</button>
+          </div>
         </div>
       </section>
     </div>
@@ -233,6 +242,89 @@ export function renderOverviewView(container, state, actions) {
   container.querySelector("#ov-manage-verse")?.addEventListener("click", () => actions.navigate("verses"));
   container.querySelectorAll("[data-goto]").forEach((btn) => {
     btn.addEventListener("click", () => actions.navigate(btn.dataset.goto));
+  });
+  container.querySelector("#ov-change-logo")?.addEventListener("click", () => {
+    const currentLogo = state.churchConfig?.logoUrl || "";
+    openModal(
+      "Church Logo (Google Drive Link)",
+      `
+      <form id="modal-logo-form" class="stack-sm">
+        <div style="display:flex;align-items:center;gap:14px;">
+          <div id="modal-logo-preview" style="width:68px;height:68px;border-radius:16px;background:#eef4ff;border:1px solid #d7e3f4;display:flex;align-items:center;justify-content:center;overflow:hidden;font-size:28px;flex-shrink:0;">✝</div>
+          <div class="muted" style="font-size:13px;">
+            Paste a Google Drive share link (set to <strong>Anyone with the link → Viewer</strong>) or a direct HTTPS image URL. Syncs immediately to all Android phones &amp; Web Portal.
+          </div>
+        </div>
+        <label class="field">
+          <span>Google Drive Link or HTTPS Image URL</span>
+          <input id="modal-logo-input" name="logoUrl" type="url" maxlength="1000" placeholder="https://drive.google.com/file/d/.../view?usp=sharing" value="${esc(currentLogo)}" />
+        </label>
+        <div id="modal-logo-feedback" class="muted" style="font-size:12px;"></div>
+        <div class="row-gap" style="justify-content:flex-end;margin-top:8px;">
+          <button class="btn btn-outline" type="button" id="modal-logo-reset">Reset Default</button>
+          <button class="btn btn-primary" type="submit">Save Logo</button>
+        </div>
+      </form>
+      `,
+      (body) => {
+        const input = body.querySelector("#modal-logo-input");
+        const preview = body.querySelector("#modal-logo-preview");
+        const feedback = body.querySelector("#modal-logo-feedback");
+
+        const refreshPreview = () => {
+          const val = input?.value || "";
+          const parsed = normalizeLogoUrl(val);
+          if (!parsed.ok) {
+            feedback.textContent = parsed.error;
+            feedback.style.color = "#c53030";
+            preview.textContent = "✝";
+            return;
+          }
+          if (!parsed.url) {
+            feedback.textContent = "Default church logo will be used.";
+            feedback.style.color = "#64748b";
+            preview.textContent = "✝";
+            return;
+          }
+          feedback.textContent = parsed.driveFileId
+            ? "Google Drive link recognized & ready to save."
+            : "Valid HTTPS image URL.";
+          feedback.style.color = "#15803d";
+          preview.textContent = "";
+          const img = document.createElement("img");
+          img.src = parsed.url;
+          img.alt = "Church Logo Preview";
+          img.style.width = "100%";
+          img.style.height = "100%";
+          img.style.objectFit = "cover";
+          const fb = fallbackDriveImageUrl(parsed.url);
+          let tried = false;
+          img.onerror = () => {
+            if (!tried && fb && img.src !== fb) {
+              tried = true;
+              img.src = fb;
+            } else {
+              preview.textContent = "✝";
+            }
+          };
+          preview.appendChild(img);
+        };
+
+        refreshPreview();
+        input?.addEventListener("input", refreshPreview);
+
+        body.querySelector("#modal-logo-reset")?.addEventListener("click", async () => {
+          const ok = await actions.updateChurchLogo("");
+          if (ok) closeModal();
+        });
+
+        body.querySelector("#modal-logo-form")?.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const ok = await actions.updateChurchLogo(input?.value || "");
+          if (ok) closeModal();
+        });
+      }
+    );
   });
 }
 
@@ -263,12 +355,23 @@ export function renderMembersView(container, state, actions) {
     return haystack.includes(query);
   });
 
+  const isSuperAdmin = state.currentUserProfile?.role === "SUPER_ADMIN";
+  const isPastor = state.currentUserProfile?.role === "PASTOR";
+  const currentUid = state.currentUserProfile?.uid || "";
+
   const rows = filtered
     .map((u) => {
       const believer = believerByUid.get(u.uid);
       const app = appByUid.get(u.uid);
       const photo = resolvePhotoUrl(believer?.profilePhotoUrl, u.photoUrl, app?.profilePhotoUrl);
-      const canManageRole = state.currentUserProfile?.role === "SUPER_ADMIN" && u.uid !== state.currentUserProfile.uid;
+      const isSelf = u.uid === currentUid;
+      const isTargetSuperAdmin = u.role === "SUPER_ADMIN";
+      const canManageStatusAndDelete =
+        !isSelf &&
+        !isTargetSuperAdmin &&
+        (isSuperAdmin || (isPastor && u.role === "BELIEVER"));
+      const canManageRole = isSuperAdmin && !isSelf && !isTargetSuperAdmin;
+      const approveLabel = u.accountStatus === "SUSPENDED" ? "Reactivate" : "Approve";
       return `
         <tr>
           <td>
@@ -285,20 +388,30 @@ export function renderMembersView(container, state, actions) {
           <td>${statusBadge(u.role)}</td>
           <td>${statusBadge(u.accountStatus)}</td>
           <td>
-            <div class="row-gap">
+            <div class="row-gap" style="flex-wrap:wrap;">
               ${
-                u.accountStatus !== "APPROVED"
-                  ? `<button class="btn btn-success btn-sm" data-approve="${esc(u.uid)}" type="button">Approve</button>`
+                canManageStatusAndDelete && u.accountStatus !== "APPROVED"
+                  ? `<button class="btn btn-success btn-sm" data-approve="${esc(u.uid)}" type="button">${approveLabel}</button>`
                   : ""
               }
               ${
-                u.accountStatus === "PENDING"
+                canManageStatusAndDelete && u.accountStatus === "APPROVED"
+                  ? `<button class="btn btn-outline btn-sm" data-suspend="${esc(u.uid)}" type="button">Suspend</button>`
+                  : ""
+              }
+              ${
+                canManageStatusAndDelete && u.accountStatus === "PENDING"
                   ? `<button class="btn btn-danger btn-sm" data-reject="${esc(u.uid)}" type="button">Reject</button>`
                   : ""
               }
               ${
                 canManageRole
                   ? `<button class="btn btn-outline btn-sm" data-role-modal="${esc(u.uid)}" type="button">Role / Status</button>`
+                  : ""
+              }
+              ${
+                canManageStatusAndDelete
+                  ? `<button class="btn btn-danger btn-sm" data-delete-user="${esc(u.uid)}" type="button">Delete</button>`
                   : ""
               }
             </div>
@@ -384,10 +497,48 @@ export function renderMembersView(container, state, actions) {
     });
   });
 
+  container.querySelectorAll("[data-suspend]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = state.users.find((u) => u.uid === btn.dataset.suspend);
+      if (target) actions.updateUserRoleStatus(target.uid, target.role || "BELIEVER", "SUSPENDED");
+    });
+  });
+
   container.querySelectorAll("[data-reject]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = state.users.find((u) => u.uid === btn.dataset.reject);
       if (target) actions.updateUserRoleStatus(target.uid, target.role || "BELIEVER", "REJECTED");
+    });
+  });
+
+  container.querySelectorAll("[data-delete-user]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = state.users.find((u) => u.uid === btn.dataset.deleteUser);
+      if (!target) return;
+      openModal(
+        "Permanently Delete User?",
+        `
+        <div class="stack-sm">
+          <p style="margin:0;">
+            Are you sure you want to permanently delete <strong>${esc(target.displayName || target.email || target.uid)}</strong> (${esc(target.role || "BELIEVER")})?
+          </p>
+          <p class="muted" style="margin:0;">
+            This will remove their account, believer profile, directory listing, membership application, birthday entry, prayer requests, and family links. This action cannot be undone.
+          </p>
+          <div class="row-gap" style="justify-content:flex-end;margin-top:8px;">
+            <button class="btn btn-outline" type="button" id="cancel-delete-user">Cancel</button>
+            <button class="btn btn-danger" type="button" id="confirm-delete-user">Permanently Delete</button>
+          </div>
+        </div>
+        `,
+        (body) => {
+          body.querySelector("#cancel-delete-user")?.addEventListener("click", closeModal);
+          body.querySelector("#confirm-delete-user")?.addEventListener("click", async () => {
+            const ok = await actions.permanentlyDeleteUser(target.uid);
+            if (ok) closeModal();
+          });
+        }
+      );
     });
   });
 
@@ -464,9 +615,52 @@ export function renderFamiliesView(container, state, actions) {
   const believerByUid = new Map(state.believers.map((b) => [b.uid, b]));
   const userByUid = new Map(state.users.map((u) => [u.uid, u]));
 
-  const cards = state.families
+  // Count empty or duplicate solo family docs
+  const uidToFams = new Map();
+  for (const fam of state.families) {
+    const uids = Array.from(
+      new Set([...(Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : []), fam.headUid].filter(Boolean))
+    );
+    for (const uid of uids) {
+      if (!uidToFams.has(uid)) uidToFams.set(uid, []);
+      uidToFams.get(uid).push(fam);
+    }
+  }
+  const removableDupIds = new Set();
+  for (const fam of state.families) {
+    const linked = Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : [];
+    const deps = Array.isArray(fam.dependentMembers) ? fam.dependentMembers : [];
+    if (!fam.headUid && linked.length === 0 && deps.length === 0) removableDupIds.add(fam.familyId);
+  }
+  for (const [uid, fams] of uidToFams.entries()) {
+    if (fams.length < 2) continue;
+    const joinedShared = fams.filter((f) => f.headUid && f.headUid !== uid);
+    const multiMember = fams.filter(
+      (f) => (Array.isArray(f.dependentMembers) && f.dependentMembers.length > 0) || (Array.isArray(f.linkedMemberUids) && f.linkedMemberUids.length > 1)
+    );
+    const best = joinedShared[0] || multiMember[0] || fams[0];
+    for (const other of fams) {
+      if (other.familyId === best.familyId) continue;
+      const otherLinked = (Array.isArray(other.linkedMemberUids) ? other.linkedMemberUids : []).filter((x) => x && x !== uid);
+      const otherDeps = (Array.isArray(other.dependentMembers) ? other.dependentMembers : []).filter((d) => d.linkedUid !== uid);
+      if (otherLinked.length === 0 && otherDeps.length === 0) removableDupIds.add(other.familyId);
+    }
+  }
+
+  const sortedFamilies = [...state.families].sort((a, b) => {
+    const countA = 1 + (Array.isArray(a.dependentMembers) ? a.dependentMembers.filter((d) => !d.linkedUid || d.linkedUid !== a.headUid).length : 0);
+    const countB = 1 + (Array.isArray(b.dependentMembers) ? b.dependentMembers.filter((d) => !d.linkedUid || d.linkedUid !== b.headUid).length : 0);
+    return countB - countA;
+  });
+
+  const cards = sortedFamilies
     .map((fam) => {
-      const deps = Array.isArray(fam.dependentMembers) ? fam.dependentMembers : [];
+      const headBeliever = fam.headUid ? believerByUid.get(fam.headUid) : null;
+      const headUser = fam.headUid ? userByUid.get(fam.headUid) : null;
+      const headPhoto = headBeliever?.profilePhotoUrl || headUser?.photoUrl || "";
+      const deps = (Array.isArray(fam.dependentMembers) ? fam.dependentMembers : []).filter(
+        (d) => !d.linkedUid || d.linkedUid !== fam.headUid
+      );
       const linked = Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : [];
       const memberTags = deps
         .map((d) => {
@@ -478,10 +672,14 @@ export function renderFamiliesView(container, state, actions) {
                 ${renderAvatar(d.name, photo)}
                 <div>
                   <strong>${esc(d.name)}</strong>
-                  <div class="muted">${esc(d.relationship || "Member")}${d.linkedUid ? " • Connected App Account" : ""}</div>
+                  <div class="muted">${esc(d.relationship || "Member")}${d.linkedUid ? " • Connected Account" : ""}</div>
                 </div>
               </div>
-              <span class="badge badge-blue">${esc(d.relationship || "Member")}</span>
+              <div class="row-gap">
+                <span class="badge badge-blue">${esc(d.relationship || "Member")}</span>
+                <button class="btn btn-outline btn-sm" data-edit-role-family="${esc(fam.familyId)}" data-entry-id="${esc(d.id || "")}" data-linked-uid="${esc(d.linkedUid || "")}" data-entry-name="${esc(d.name || "Member")}" data-current-role="${esc(d.relationship || "Family Member")}" type="button">Role</button>
+                <button class="btn btn-danger btn-sm" data-remove-member-family="${esc(fam.familyId)}" data-entry-id="${esc(d.id || "")}" data-linked-uid="${esc(d.linkedUid || "")}" data-entry-name="${esc(d.name || "Member")}" type="button">Remove</button>
+              </div>
             </div>
           `;
         })
@@ -492,15 +690,26 @@ export function renderFamiliesView(container, state, actions) {
           <div class="row-between">
             <div>
               <h3 class="card-title">${esc(fam.familyName || `${fam.headName || "Household"} Family`)}</h3>
-              <div class="muted">Head: <strong>${esc(fam.headName || "—")}</strong> • ${esc(fam.headPhone || "")} • ${linked.length} linked account(s)</div>
+              <div class="muted">${esc(fam.familyId)} • ${1 + deps.length} member(s) • ${linked.length} linked account(s)</div>
             </div>
             <div class="row-gap">
               ${statusBadge(fam.sharedSubscriptionStatus || "PENDING")}
               <button class="btn btn-primary btn-sm" data-connect-family="${esc(fam.familyId)}" type="button">+ Connect Believer</button>
+              <button class="btn btn-danger btn-sm" data-delete-family="${esc(fam.familyId)}" data-family-name="${esc(fam.familyName || fam.headName || fam.familyId)}" type="button">Delete</button>
             </div>
           </div>
+          <div class="switch-row" style="padding:10px 12px;background:var(--surface-soft, #f4f7fb);border-radius:10px;">
+            <div class="member-cell">
+              ${renderAvatar(fam.headName || "Head", headPhoto)}
+              <div>
+                <strong>${esc(fam.headName || "Unassigned Head")}</strong>
+                <div class="muted">Household Head${fam.headPhone ? ` • ${esc(fam.headPhone)}` : ""}</div>
+              </div>
+            </div>
+            <span class="badge badge-gold">HEAD</span>
+          </div>
           <div class="stack-sm">
-            ${memberTags || `<div class="muted">No additional family members connected yet.</div>`}
+            ${memberTags || `<div class="muted">No other members in this household yet.</div>`}
           </div>
         </div>
       `;
@@ -509,24 +718,39 @@ export function renderFamiliesView(container, state, actions) {
 
   container.innerHTML = `
     <div class="toolbar">
-      <p class="muted" style="margin:0;">Manage church households, assign family roles (Father, Mother, Spouse, Son, Daughter), and connect believers.</p>
-      <span class="chip">${state.families.length} Households</span>
+      <p class="muted" style="margin:0;">Manage church households, assign family roles or transfer Household Head, and clean duplicate solo families.</p>
+      <div class="row-gap">
+        ${
+          removableDupIds.size > 0
+            ? `<button class="btn btn-primary btn-sm" id="cleanup-duplicate-families-btn" type="button">Clean Duplicate Families (${removableDupIds.size})</button>`
+            : ""
+        }
+        <span class="chip">${state.families.length} Households</span>
+      </div>
     </div>
     <div class="stack-md">
       ${cards || `<div class="card empty-state">No families created yet.</div>`}
     </div>
   `;
 
+  container.querySelector("#cleanup-duplicate-families-btn")?.addEventListener("click", async () => {
+    await actions.cleanupDuplicateFamilies();
+  });
+
   container.querySelectorAll("[data-connect-family]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const fam = state.families.find((f) => f.familyId === btn.dataset.connectFamily);
       if (!fam) return;
-      const options = state.users
+      const existingUids = new Set([...(Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : []), fam.headUid].filter(Boolean));
+      const candidates = state.users.filter((u) => !existingUids.has(u.uid));
+      const options = candidates
         .map((u) => `<option value="${esc(u.uid)}">${esc(u.displayName || u.email)} (${esc(u.membershipId || u.phoneNumber || "No ID")})</option>`)
         .join("");
       openModal(
         `Connect Believer to ${fam.familyName || fam.headName}`,
-        `
+        candidates.length === 0
+          ? `<p class="muted">All registered believers are already connected to this household.</p>`
+          : `
         <form id="connect-member-form" class="stack-sm">
           <label class="field">
             <span>Select Registered Believer</span>
@@ -554,6 +778,59 @@ export function renderFamiliesView(container, state, actions) {
           });
         }
       );
+    });
+  });
+
+  container.querySelectorAll("[data-edit-role-family]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const famId = btn.dataset.editRoleFamily;
+      const entryId = btn.dataset.entryId;
+      const linkedUid = btn.dataset.linkedUid;
+      const entryName = btn.dataset.entryName;
+      const currentRole = btn.dataset.currentRole;
+      const roleOptions = (linkedUid ? ["Head", ...FAMILY_ROLES.filter((r) => r !== "Head")] : FAMILY_ROLES.filter((r) => r !== "Head"))
+        .map((r) => `<option value="${r}" ${r.toLowerCase() === String(currentRole).toLowerCase() ? "selected" : ""}>${r === "Head" ? "Head (Transfer Head)" : r}</option>`)
+        .join("");
+      openModal(
+        `Update Role for ${entryName}`,
+        `
+        <form id="edit-role-form" class="stack-sm">
+          <label class="field">
+            <span>Household Role</span>
+            <select name="role" required>${roleOptions}</select>
+          </label>
+          <div class="row-gap" style="justify-content:flex-end;margin-top:8px;">
+            <button class="btn btn-outline" type="button" id="cancel-edit-role">Cancel</button>
+            <button class="btn btn-primary" type="submit">Save Role</button>
+          </div>
+        </form>
+        `,
+        (body) => {
+          body.querySelector("#cancel-edit-role")?.addEventListener("click", closeModal);
+          body.querySelector("#edit-role-form")?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.target);
+            await actions.updateFamilyMemberRole(famId, entryId, linkedUid, fd.get("role"));
+            closeModal();
+          });
+        }
+      );
+    });
+  });
+
+  container.querySelectorAll("[data-remove-member-family]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const { removeMemberFamily, entryId, linkedUid, entryName } = btn.dataset;
+      if (!confirm(`Remove ${entryName} from this family and switch them to Individual?`)) return;
+      await actions.removeMemberFromFamily(removeMemberFamily, entryId, linkedUid);
+    });
+  });
+
+  container.querySelectorAll("[data-delete-family]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const { deleteFamily, familyName } = btn.dataset;
+      if (!confirm(`Delete household "${familyName}"? Individual believer accounts will remain intact.`)) return;
+      await actions.deleteFamily(deleteFamily);
     });
   });
 }
@@ -621,7 +898,7 @@ export function renderDailyVerseView(container, state, actions) {
         <form id="verse-form" class="stack-sm">
           <label class="field">
             <span>Bible Reference *</span>
-            <input name="bookReference" required placeholder="e.g. Psalm 23:1 / சங்கீதம் 23:1" maxlength="140" />
+            <input name="bookReference" required placeholder="Enter book, chapter, and verse" maxlength="140" />
           </label>
           <label class="field">
             <span>Verse Text (English) *</span>
@@ -715,7 +992,7 @@ export function renderAnnouncementsView(container, state, actions) {
           </label>
           <label class="field">
             <span>Title (English) *</span>
-            <input name="titleEnglish" required placeholder="e.g. Friday Fasting & Prayer Meeting" />
+            <input name="titleEnglish" required placeholder="Enter announcement title" />
           </label>
           <label class="field">
             <span>Title (Tamil — optional)</span>
@@ -954,7 +1231,7 @@ export function renderEventsView(container, state, actions) {
         <form id="event-form" class="stack-sm">
           <label class="field">
             <span>Event Title (English) *</span>
-            <input name="titleEnglish" required placeholder="e.g. Watchnight Service 2026" />
+            <input name="titleEnglish" required placeholder="Enter event title" />
           </label>
           <label class="field">
             <span>Event Title (Tamil — optional)</span>
@@ -974,7 +1251,7 @@ export function renderEventsView(container, state, actions) {
           <div class="grid-2">
             <label class="field">
               <span>Event Date *</span>
-              <input name="eventDate" required placeholder="e.g. Sunday, 30 Nov 2026" />
+              <input name="eventDate" required placeholder="Enter event date" />
             </label>
             <label class="field">
               <span>Time</span>
@@ -1208,11 +1485,11 @@ export function renderBirthdaysView(container, state, actions) {
           </label>
           <label class="field">
             <span>Member / Couple Name *</span>
-            <input id="cel-member-name" name="memberName" required placeholder="e.g. Bro. Samuel Durai" maxlength="150" />
+            <input id="cel-member-name" name="memberName" required placeholder="Enter member or couple name" maxlength="150" />
           </label>
           <label class="field">
             <span>Date * (birth year is kept private and never shown)</span>
-            <input id="cel-raw-date" name="rawDate" required placeholder="e.g. 19 Nov or 19/11/1995" />
+            <input id="cel-raw-date" name="rawDate" required placeholder="DD/MM/YYYY or 19 Nov" />
           </label>
           <button class="btn btn-primary btn-lg" type="submit">Save Birthday / Celebration</button>
         </form>

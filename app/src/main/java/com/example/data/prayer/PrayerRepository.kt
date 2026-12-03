@@ -30,7 +30,7 @@ class PrayerRepository(private val db: FirebaseFirestore) {
     PrayerRequest(
       requestId = "pr_1",
       uid = "local_member_1",
-      requesterName = "Samuel Durai",
+      requesterName = "David Thomas",
       title = "Healing for Family Elder",
       description = "Please uphold my grandmother who is currently undergoing treatment for heart ailment.",
       privacy = PrayerPrivacy.PASTOR_ONLY,

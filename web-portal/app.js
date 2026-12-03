@@ -9,6 +9,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -25,7 +26,15 @@ import {
   googleProvider,
   isFirebaseConfigured
 } from "./firebase-config.js";
-import { closeModal, initials, randomId, showToast } from "./utils.js";
+import {
+  closeModal,
+  fallbackDriveImageUrl,
+  friendlyErrorMessage,
+  initials,
+  normalizeLogoUrl,
+  randomId,
+  showToast
+} from "./utils.js";
 import { todayDateKey } from "./verses-catalog.js";
 import {
   daysUntilMonthDay,
@@ -65,7 +74,7 @@ const state = {
   route: "overview",
   currentUserProfile: null,
   churchId: DEFAULT_CHURCH_ID,
-  churchConfig: { name: "GRACE AG", defaultLanguage: "en", monthlyDuesAmount: 500, latestVersionCode: 1, latestVersionName: "1.0" },
+  churchConfig: { name: "GRACE AG", logoUrl: "", defaultLanguage: "en", monthlyDuesAmount: 500, latestVersionCode: 1, latestVersionName: "1.0" },
   dailyVerseConfig: { churchId: DEFAULT_CHURCH_ID, autoDailyEnabled: true, rotationHour: 6 },
   users: [],
   believers: [],
@@ -105,6 +114,39 @@ function showAuthError(msg) {
     el.textContent = msg;
     el.classList.remove("hidden");
   }
+}
+
+function applyChurchLogoToShell(rawLogoUrl) {
+  const parsed = normalizeLogoUrl(rawLogoUrl);
+  const resolvedUrl = parsed.ok ? parsed.url : "";
+  const fallbackUrl = fallbackDriveImageUrl(resolvedUrl);
+
+  ["auth-brand-emblem", "sidebar-brand-emblem"].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    if (!resolvedUrl) {
+      el.textContent = "✝";
+      return;
+    }
+    el.textContent = "";
+    const img = document.createElement("img");
+    img.src = resolvedUrl;
+    img.alt = `${state.churchConfig?.name || "GRACE AG"} Logo`;
+    img.style.width = "100%";
+    img.style.height = "100%";
+    img.style.objectFit = "cover";
+    img.style.borderRadius = "inherit";
+    let triedFallback = false;
+    img.onerror = () => {
+      if (!triedFallback && fallbackUrl && img.src !== fallbackUrl) {
+        triedFallback = true;
+        img.src = fallbackUrl;
+      } else {
+        el.textContent = "✝";
+      }
+    };
+    el.appendChild(img);
+  });
 }
 
 async function recordAuditLog(action) {
@@ -243,6 +285,7 @@ function subscribeChurchData() {
       state.churchConfig = { churchId, ...snap.data() };
       const titleEl = document.getElementById("sidebar-church-name");
       if (titleEl && state.churchConfig.name) titleEl.textContent = state.churchConfig.name;
+      applyChurchLogoToShell(state.churchConfig.logoUrl || "");
     }
   }, "churchConfig");
 
@@ -365,33 +408,282 @@ const actions = {
 
   async updateUserRoleStatus(uid, role, accountStatus) {
     try {
-      await updateDoc(doc(db, "users", uid), {
-        role,
-        accountStatus,
-        profileCompleted: true,
-        updatedAt: serverTimestamp()
-      });
+      const actorRole = state.currentUserProfile?.role;
+      const actorUid = auth.currentUser?.uid;
+      const targetUser = state.users.find((u) => u.uid === uid);
 
-      if (accountStatus === "APPROVED") {
-        const bRef = doc(db, "believers", `mem_${uid}`);
-        const bSnap = await getDoc(bRef);
-        if (bSnap.exists()) {
-          await updateDoc(bRef, { membershipStatus: "ACTIVE", updatedAt: serverTimestamp() });
+      if (uid === actorUid && accountStatus !== "APPROVED") {
+        throw new Error("You cannot suspend or deactivate your own account.");
+      }
+      if (targetUser?.role === "SUPER_ADMIN" && uid !== actorUid) {
+        throw new Error("Super Admin accounts cannot be modified here.");
+      }
+      if (actorRole === "PASTOR") {
+        if (targetUser && targetUser.role !== "BELIEVER") {
+          throw new Error("Pastors can only manage Believer accounts.");
         }
+        const pastorPatch = {
+          accountStatus,
+          updatedAt: serverTimestamp()
+        };
+        if (accountStatus === "APPROVED") {
+          pastorPatch.profileCompleted = true;
+        }
+        await updateDoc(doc(db, "users", uid), pastorPatch);
+      } else {
+        await updateDoc(doc(db, "users", uid), {
+          role,
+          accountStatus,
+          profileCompleted: true,
+          updatedAt: serverTimestamp()
+        });
+      }
+
+      const nextBelieverStatus =
+        accountStatus === "APPROVED"
+          ? "ACTIVE"
+          : accountStatus === "SUSPENDED"
+          ? "SUSPENDED"
+          : accountStatus === "REJECTED"
+          ? "REJECTED"
+          : "PENDING";
+
+      const bRef = doc(db, "believers", `mem_${uid}`);
+      const bSnap = await getDoc(bRef);
+      if (bSnap.exists()) {
+        await updateDoc(bRef, { membershipStatus: nextBelieverStatus, updatedAt: serverTimestamp() });
+      }
+      if (accountStatus === "APPROVED" || accountStatus === "REJECTED") {
         const aRef = doc(db, "membershipApplications", uid);
         const aSnap = await getDoc(aRef);
         if (aSnap.exists()) {
           await updateDoc(aRef, {
-            status: "APPROVED",
+            status: accountStatus,
             reviewedBy: auth.currentUser.uid,
             reviewedAt: serverTimestamp()
           });
         }
       }
-      await recordAuditLog(`Web Portal: Updated user ${uid} -> ${role} / ${accountStatus}`);
-      showToast(`Member updated to ${role} (${accountStatus})`, "success");
+      const effectiveRole = actorRole === "PASTOR" ? (targetUser?.role || "BELIEVER") : role;
+      await recordAuditLog(`Web Portal: Updated user ${targetUser?.displayName || uid} -> ${effectiveRole} / ${accountStatus}`);
+      showToast(`Member updated to ${effectiveRole} (${accountStatus})`, "success");
     } catch (err) {
-      showToast(`Update failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Unable to update member status. Please try again."), "error");
+    }
+  },
+
+  async permanentlyDeleteUser(uid) {
+    try {
+      const actorRole = state.currentUserProfile?.role;
+      const actorUid = auth.currentUser?.uid;
+      const targetUser = state.users.find((u) => u.uid === uid);
+      if (!targetUser) throw new Error("User record not found.");
+      if (uid === actorUid) throw new Error("You cannot permanently delete your own account.");
+      if (targetUser.role === "SUPER_ADMIN") throw new Error("Super Admin accounts cannot be permanently deleted.");
+      if (actorRole !== "SUPER_ADMIN" && (actorRole !== "PASTOR" || targetUser.role !== "BELIEVER")) {
+        throw new Error("Pastors can only permanently delete Believer accounts.");
+      }
+
+      const safeDelete = async (ref) => {
+        try {
+          await deleteDoc(ref);
+        } catch {
+          // Best-effort secondary cleanup
+        }
+      };
+
+      // 1. Believer records
+      await safeDelete(doc(db, "believers", `mem_${uid}`));
+      try {
+        const bSnap = await getDocs(
+          query(collection(db, "believers"), where("churchId", "==", state.churchId), where("uid", "==", uid))
+        );
+        for (const d of bSnap.docs) await safeDelete(d.ref);
+      } catch { /* ignore */ }
+
+      // 2. Member lookup directory entry
+      await safeDelete(doc(db, "memberLookup", uid));
+      try {
+        const lSnap = await getDocs(
+          query(collection(db, "memberLookup"), where("churchId", "==", state.churchId), where("uid", "==", uid))
+        );
+        for (const d of lSnap.docs) await safeDelete(d.ref);
+      } catch { /* ignore */ }
+
+      // 3. Membership application
+      await safeDelete(doc(db, "membershipApplications", uid));
+
+      // 4. Church celebrations (birthday / anniversary)
+      await safeDelete(doc(db, "churchCelebrations", `bday_${uid}`));
+      await safeDelete(doc(db, "churchCelebrations", `anniv_${uid}`));
+      try {
+        const cSnap = await getDocs(
+          query(collection(db, "churchCelebrations"), where("churchId", "==", state.churchId), where("memberUid", "==", uid))
+        );
+        for (const d of cSnap.docs) await safeDelete(d.ref);
+      } catch { /* ignore */ }
+
+      // 5. Prayer requests & pastoral care alerts
+      try {
+        const pSnap = await getDocs(
+          query(collection(db, "prayerRequests"), where("churchId", "==", state.churchId), where("uid", "==", uid))
+        );
+        for (const d of pSnap.docs) await safeDelete(d.ref);
+      } catch { /* ignore */ }
+      try {
+        const aSnap = await getDocs(
+          query(collection(db, "pastoralCareAlerts"), where("churchId", "==", state.churchId), where("memberUid", "==", uid))
+        );
+        for (const d of aSnap.docs) await safeDelete(d.ref);
+      } catch { /* ignore */ }
+
+      // 6. Family links or solo household cleanup
+      try {
+        const famDocs = (state.families || []).filter(
+          (f) =>
+            f.headUid === uid ||
+            (Array.isArray(f.linkedMemberUids) && f.linkedMemberUids.includes(uid)) ||
+            (Array.isArray(f.dependentMembers) && f.dependentMembers.some((m) => m.linkedUid === uid))
+        );
+        for (const fam of famDocs) {
+          const remainingLinked = (Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : []).filter((id) => id !== uid);
+          const remainingDeps = (Array.isArray(fam.dependentMembers) ? fam.dependentMembers : []).filter((m) => m.linkedUid !== uid);
+          const isSolo = remainingLinked.length === 0 && remainingDeps.length === 0;
+          if (isSolo) {
+            await safeDelete(doc(db, "families", fam.familyId));
+          } else {
+            const nextHeadUid = fam.headUid === uid ? (remainingLinked[0] || "") : fam.headUid;
+            const nextHeadName =
+              fam.headUid === uid
+                ? (remainingDeps.find((m) => m.linkedUid === nextHeadUid)?.name || "")
+                : fam.headName || "";
+            await updateDoc(doc(db, "families", fam.familyId), {
+              headUid: nextHeadUid,
+              headName: nextHeadName,
+              linkedMemberUids: remainingLinked,
+              dependentMembers: remainingDeps,
+              updatedAt: serverTimestamp()
+            });
+          }
+        }
+      } catch { /* ignore */ }
+
+      // 7. Pastor invites cleanup when Super Admin deletes a Pastor
+      if (actorRole === "SUPER_ADMIN" && targetUser.role === "PASTOR") {
+        const emailLower = String(targetUser.email || "").trim().toLowerCase();
+        if (emailLower) await safeDelete(doc(db, "pastorInvites", `email_${emailLower}`));
+        const phone = String(targetUser.phoneNumber || "").trim();
+        if (phone) await safeDelete(doc(db, "pastorInvites", `phone_${phone}`));
+      }
+
+      // 8. Primary user document deletion (authoritative)
+      await deleteDoc(doc(db, "users", uid));
+
+      await recordAuditLog(
+        `Web Portal: Permanently deleted ${targetUser.role} account ${targetUser.displayName || targetUser.email || uid}`
+      );
+      showToast(`Permanently deleted ${targetUser.displayName || targetUser.email || "user"}.`, "success");
+      return true;
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to delete user right now. Please try again."), "error");
+      return false;
+    }
+  },
+
+  async updateChurchLogo(rawLogoUrl) {
+    try {
+      const parsed = normalizeLogoUrl(rawLogoUrl);
+      if (!parsed.ok) {
+        showToast(parsed.error, "error");
+        return false;
+      }
+      const ref = doc(db, "churches", state.churchId);
+      try {
+        await updateDoc(ref, {
+          logoUrl: parsed.url,
+          updatedAt: serverTimestamp()
+        });
+      } catch (err) {
+        if (err?.code === "not-found" && state.currentUserProfile?.role === "SUPER_ADMIN") {
+          await setDoc(ref, {
+            churchId: state.churchId,
+            name: state.churchConfig?.name || "GRACE AG",
+            logoUrl: parsed.url,
+            defaultLanguage: state.churchConfig?.defaultLanguage || "en",
+            monthlyDuesAmount: Number(state.churchConfig?.monthlyDuesAmount ?? 500),
+            updatedAt: serverTimestamp()
+          }, { merge: true });
+        } else {
+          throw err;
+        }
+      }
+      state.churchConfig = { ...state.churchConfig, logoUrl: parsed.url };
+      applyChurchLogoToShell(parsed.url);
+      await recordAuditLog(
+        parsed.url
+          ? "Web Portal: Updated church logo URL"
+          : "Web Portal: Reset church logo to default"
+      );
+      showToast(
+        parsed.url ? "Church logo updated across Web Portal & Android App!" : "Church logo reset to default.",
+        "success"
+      );
+      return true;
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to update church logo. Please try again."), "error");
+      return false;
+    }
+  },
+
+  async _syncLookupFamily(membershipId, phoneNumber, familyId, familyName) {
+    const patch = { familyId: familyId || "", familyName: familyName || "", updatedAt: serverTimestamp() };
+    const cleanId = String(membershipId || "").trim().toUpperCase();
+    if (cleanId && cleanId !== "PENDING ID") {
+      try {
+        await updateDoc(doc(db, "memberLookup", `id_${cleanId}`), patch);
+      } catch (_) {}
+    }
+    const digits = String(phoneNumber || "").replace(/\D/g, "");
+    if (digits.length >= 10) {
+      try {
+        await updateDoc(doc(db, "memberLookup", `phone_${digits.slice(-10)}`), patch);
+      } catch (_) {}
+    }
+  },
+
+  async _detachMemberFromOtherFamilies(memberUid, keepFamilyId) {
+    const others = state.families.filter(
+      (f) =>
+        f.familyId !== keepFamilyId &&
+        (f.headUid === memberUid ||
+          (Array.isArray(f.linkedMemberUids) && f.linkedMemberUids.includes(memberUid)) ||
+          (Array.isArray(f.dependentMembers) && f.dependentMembers.some((d) => d.linkedUid === memberUid)))
+    );
+    for (const oldFam of others) {
+      const nextLinked = (Array.isArray(oldFam.linkedMemberUids) ? oldFam.linkedMemberUids : []).filter(
+        (uid) => uid && uid !== memberUid
+      );
+      const nextDeps = (Array.isArray(oldFam.dependentMembers) ? oldFam.dependentMembers : []).filter(
+        (d) => d.linkedUid !== memberUid
+      );
+      if (nextLinked.length === 0 && nextDeps.length === 0) {
+        await deleteDoc(doc(db, "families", oldFam.familyId));
+      } else {
+        const nextHeadUid = oldFam.headUid === memberUid ? nextLinked[0] || "" : oldFam.headUid;
+        const promoted = nextDeps.find((d) => d.linkedUid === nextHeadUid);
+        const remainingDeps = nextDeps.filter((d) => !d.linkedUid || d.linkedUid !== nextHeadUid);
+        const patch = {
+          headUid: nextHeadUid,
+          linkedMemberUids: nextLinked,
+          dependentMembers: remainingDeps,
+          updatedAt: serverTimestamp()
+        };
+        if (oldFam.headUid === memberUid && promoted) {
+          patch.headName = promoted.name || "Household Head";
+          patch.headPhone = promoted.phoneNumber || "";
+        }
+        await updateDoc(doc(db, "families", oldFam.familyId), patch);
+      }
     }
   },
 
@@ -402,30 +694,59 @@ const actions = {
       const believer = state.believers.find((b) => b.uid === memberUid);
       if (!fam || !user) throw new Error("Family or member record not found.");
 
+      const promoteToHead = String(role || "").toLowerCase() === "head";
+      const prevHeadUid = fam.headUid || "";
+      const memberName = user.displayName || believer?.fullName || user.email || "Believer";
+      const memberPhone = user.phoneNumber || believer?.phoneNumber || "";
+      const memberMid = user.membershipId || believer?.membershipId || "";
+      const memberPhoto = believer?.profilePhotoUrl || user.photoUrl || "";
+      const famName = fam.familyName || `${fam.headName || memberName} Family`;
+
       const linkedSet = new Set(Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : []);
+      if (prevHeadUid) linkedSet.add(prevHeadUid);
       linkedSet.add(memberUid);
 
-      const deps = Array.isArray(fam.dependentMembers) ? [...fam.dependentMembers] : [];
-      const existingIdx = deps.findIndex((d) => d.linkedUid === memberUid);
-      const entry = {
-        id: existingIdx >= 0 ? deps[existingIdx].id : randomId("dep", 8),
-        name: user.displayName || believer?.fullName || user.email || "Believer",
-        relationship: role,
-        gender: believer?.gender || "",
-        baptismStatus: believer?.baptismStatus || "",
-        linkedUid: memberUid,
-        linkedMembershipId: user.membershipId || believer?.membershipId || "",
-        phoneNumber: user.phoneNumber || believer?.phoneNumber || "",
-        profilePhotoUrl: believer?.profilePhotoUrl || user.photoUrl || ""
-      };
-      if (existingIdx >= 0) deps[existingIdx] = entry;
-      else deps.push(entry);
+      let deps = (Array.isArray(fam.dependentMembers) ? fam.dependentMembers : []).filter(
+        (d) => d.linkedUid !== memberUid
+      );
+
+      if (promoteToHead) {
+        if (prevHeadUid && prevHeadUid !== memberUid && !deps.some((d) => d.linkedUid === prevHeadUid)) {
+          const prevUser = state.users.find((u) => u.uid === prevHeadUid);
+          const prevBeliever = state.believers.find((b) => b.uid === prevHeadUid);
+          deps.push({
+            id: `linked_${prevHeadUid}`,
+            name: fam.headName || prevUser?.displayName || prevBeliever?.fullName || "Former Head",
+            relationship: "Family Member",
+            gender: prevBeliever?.gender || "",
+            baptismStatus: prevBeliever?.baptismStatus || "BAPTIZED",
+            linkedUid: prevHeadUid,
+            membershipId: prevUser?.membershipId || prevBeliever?.membershipId || "",
+            phoneNumber: fam.headPhone || prevUser?.phoneNumber || "",
+            profilePhotoUrl: prevBeliever?.profilePhotoUrl || prevUser?.photoUrl || ""
+          });
+        }
+      } else {
+        deps.push({
+          id: `linked_${memberUid}`,
+          name: memberName,
+          relationship: role || "Family Member",
+          gender: believer?.gender || "",
+          baptismStatus: believer?.baptismStatus || "NOT_BAPTIZED",
+          linkedUid: memberUid,
+          membershipId: memberMid,
+          phoneNumber: memberPhone,
+          profilePhotoUrl: memberPhoto
+        });
+      }
 
       const famUpdate = {
         familyId: fam.familyId,
         churchId: fam.churchId || state.churchId,
-        headUid: role === "Head" ? memberUid : fam.headUid,
-        headName: role === "Head" ? entry.name : fam.headName || "",
+        familyName: famName,
+        headUid: promoteToHead || !prevHeadUid ? memberUid : prevHeadUid,
+        headName: promoteToHead || !prevHeadUid ? memberName : fam.headName || "",
+        headPhone: promoteToHead || !prevHeadUid ? memberPhone : fam.headPhone || "",
         dependentMembers: deps,
         linkedMemberUids: Array.from(linkedSet),
         sharedSubscriptionStatus: fam.sharedSubscriptionStatus || "PENDING",
@@ -433,6 +754,8 @@ const actions = {
       };
 
       await setDoc(doc(db, "families", familyId), famUpdate, { merge: true });
+      await actions._detachMemberFromOtherFamilies(memberUid, familyId);
+
       await updateDoc(doc(db, "users", memberUid), { familyId, updatedAt: serverTimestamp() });
       await setDoc(
         doc(db, "believers", `mem_${memberUid}`),
@@ -440,15 +763,218 @@ const actions = {
           uid: memberUid,
           churchId: state.churchId,
           familyId,
-          familyRole: role,
+          familyName: famName,
+          familyRole: promoteToHead || !prevHeadUid ? "FAMILY_HEAD" : "FAMILY_MEMBER",
           updatedAt: serverTimestamp()
         },
         { merge: true }
       );
-      await recordAuditLog(`Web Portal: Connected ${entry.name} as ${role} in family ${fam.familyName || familyId}`);
-      showToast(`${entry.name} connected as ${role}`, "success");
+      if (promoteToHead && prevHeadUid && prevHeadUid !== memberUid) {
+        await setDoc(
+          doc(db, "believers", `mem_${prevHeadUid}`),
+          { familyRole: "FAMILY_MEMBER", updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+      }
+      await actions._syncLookupFamily(memberMid, memberPhone, familyId, famName);
+      await recordAuditLog(`Web Portal: Connected ${memberName} as ${role} in family ${famName}`);
+      showToast(`${memberName} connected as ${role} (duplicate solo family cleaned)`, "success");
     } catch (err) {
-      showToast(`Family update failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Unable to update family. Please try again."), "error");
+    }
+  },
+
+  async updateFamilyMemberRole(familyId, entryId, linkedUid, newRole) {
+    try {
+      const fam = state.families.find((f) => f.familyId === familyId);
+      if (!fam) throw new Error("Family not found.");
+      const cleanRole = String(newRole || "Family Member").trim() || "Family Member";
+      const promoteToHead = cleanRole.toLowerCase() === "head" && Boolean(linkedUid);
+      const deps = Array.isArray(fam.dependentMembers) ? [...fam.dependentMembers] : [];
+      const target = deps.find((d) => d.id === entryId || (linkedUid && d.linkedUid === linkedUid));
+      if (!target) throw new Error("Family member entry not found.");
+
+      if (promoteToHead) {
+        const prevHeadUid = fam.headUid || "";
+        const remaining = deps.filter((d) => d.id !== target.id && d.linkedUid !== linkedUid);
+        if (prevHeadUid && prevHeadUid !== linkedUid && !remaining.some((d) => d.linkedUid === prevHeadUid)) {
+          const prevUser = state.users.find((u) => u.uid === prevHeadUid);
+          const prevBeliever = state.believers.find((b) => b.uid === prevHeadUid);
+          remaining.push({
+            id: `linked_${prevHeadUid}`,
+            name: fam.headName || prevUser?.displayName || "Former Head",
+            relationship: "Family Member",
+            linkedUid: prevHeadUid,
+            membershipId: prevUser?.membershipId || prevBeliever?.membershipId || "",
+            phoneNumber: fam.headPhone || prevUser?.phoneNumber || "",
+            profilePhotoUrl: prevBeliever?.profilePhotoUrl || prevUser?.photoUrl || ""
+          });
+        }
+        const linkedSet = new Set(Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : []);
+        linkedSet.add(linkedUid);
+        if (prevHeadUid) linkedSet.add(prevHeadUid);
+
+        await updateDoc(doc(db, "families", familyId), {
+          headUid: linkedUid,
+          headName: target.name || "Household Head",
+          headPhone: target.phoneNumber || "",
+          dependentMembers: remaining,
+          linkedMemberUids: Array.from(linkedSet),
+          updatedAt: serverTimestamp()
+        });
+        await setDoc(
+          doc(db, "believers", `mem_${linkedUid}`),
+          { familyRole: "FAMILY_HEAD", updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        if (prevHeadUid && prevHeadUid !== linkedUid) {
+          await setDoc(
+            doc(db, "believers", `mem_${prevHeadUid}`),
+            { familyRole: "FAMILY_MEMBER", updatedAt: serverTimestamp() },
+            { merge: true }
+          );
+        }
+        await recordAuditLog(`Web Portal: Transferred Household Head of ${fam.familyName || familyId} to ${target.name}`);
+        showToast(`${target.name} is now Household Head`, "success");
+      } else {
+        const updatedDeps = deps.map((d) => (d.id === target.id ? { ...d, relationship: cleanRole } : d));
+        await updateDoc(doc(db, "families", familyId), {
+          dependentMembers: updatedDeps,
+          updatedAt: serverTimestamp()
+        });
+        await recordAuditLog(`Web Portal: Updated ${target.name}'s role to ${cleanRole} in ${fam.familyName || familyId}`);
+        showToast(`Updated ${target.name}'s role to ${cleanRole}`, "success");
+      }
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to update role. Please try again."), "error");
+    }
+  },
+
+  async removeMemberFromFamily(familyId, entryId, linkedUid) {
+    try {
+      const fam = state.families.find((f) => f.familyId === familyId);
+      if (!fam) throw new Error("Family not found.");
+      const deps = (Array.isArray(fam.dependentMembers) ? fam.dependentMembers : []).filter(
+        (d) => d.id !== entryId && (!linkedUid || d.linkedUid !== linkedUid)
+      );
+      const linked = (Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : []).filter(
+        (uid) => !linkedUid || uid !== linkedUid || uid === fam.headUid
+      );
+      await updateDoc(doc(db, "families", familyId), {
+        dependentMembers: deps,
+        linkedMemberUids: linked,
+        updatedAt: serverTimestamp()
+      });
+      if (linkedUid && linkedUid !== fam.headUid) {
+        const user = state.users.find((u) => u.uid === linkedUid);
+        const believer = state.believers.find((b) => b.uid === linkedUid);
+        await updateDoc(doc(db, "users", linkedUid), { familyId: "", updatedAt: serverTimestamp() });
+        await setDoc(
+          doc(db, "believers", `mem_${linkedUid}`),
+          { familyId: "", familyName: "", familyRole: "INDIVIDUAL", updatedAt: serverTimestamp() },
+          { merge: true }
+        );
+        await actions._syncLookupFamily(user?.membershipId || believer?.membershipId, user?.phoneNumber || believer?.phoneNumber, "", "");
+      }
+      await recordAuditLog(`Web Portal: Removed member from family ${fam.familyName || familyId}`);
+      showToast("Member removed from family (switched to Individual)", "success");
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to remove member. Please try again."), "error");
+    }
+  },
+
+  async deleteFamily(familyId) {
+    try {
+      const fam = state.families.find((f) => f.familyId === familyId);
+      await deleteDoc(doc(db, "families", familyId));
+      const affectedUids = new Set([
+        ...(Array.isArray(fam?.linkedMemberUids) ? fam.linkedMemberUids : []),
+        ...(fam?.headUid ? [fam.headUid] : [])
+      ]);
+      for (const uid of affectedUids) {
+        const u = state.users.find((x) => x.uid === uid);
+        if (u && u.familyId === familyId) {
+          try {
+            await updateDoc(doc(db, "users", uid), { familyId: "", updatedAt: serverTimestamp() });
+            await setDoc(
+              doc(db, "believers", `mem_${uid}`),
+              { familyId: "", familyName: "", familyRole: "INDIVIDUAL", updatedAt: serverTimestamp() },
+              { merge: true }
+            );
+          } catch (_) {}
+        }
+      }
+      await recordAuditLog(`Web Portal: Deleted household ${fam?.familyName || familyId}`);
+      showToast(`Deleted household ${fam?.familyName || familyId}`, "success");
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to delete family. Please try again."), "error");
+    }
+  },
+
+  async cleanupDuplicateFamilies() {
+    try {
+      const uidToFams = new Map();
+      for (const fam of state.families) {
+        const uids = Array.from(
+          new Set([...(Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : []), fam.headUid].filter(Boolean))
+        );
+        for (const uid of uids) {
+          if (!uidToFams.has(uid)) uidToFams.set(uid, []);
+          uidToFams.get(uid).push(fam);
+        }
+      }
+
+      const deleted = new Set();
+      let cleaned = 0;
+
+      for (const fam of state.families) {
+        const linked = Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : [];
+        const deps = Array.isArray(fam.dependentMembers) ? fam.dependentMembers : [];
+        if (!fam.headUid && linked.length === 0 && deps.length === 0) {
+          await deleteDoc(doc(db, "families", fam.familyId));
+          deleted.add(fam.familyId);
+          cleaned++;
+        }
+      }
+
+      for (const [uid, fams] of uidToFams.entries()) {
+        const active = fams.filter((f) => !deleted.has(f.familyId));
+        if (active.length < 2) continue;
+        const joinedShared = active.filter((f) => f.headUid && f.headUid !== uid);
+        const multiMember = active.filter(
+          (f) => (Array.isArray(f.dependentMembers) && f.dependentMembers.length > 0) || (Array.isArray(f.linkedMemberUids) && f.linkedMemberUids.length > 1)
+        );
+        const best = joinedShared[0] || multiMember[0] || active[0];
+        for (const other of active) {
+          if (other.familyId === best.familyId) continue;
+          const otherLinked = (Array.isArray(other.linkedMemberUids) ? other.linkedMemberUids : []).filter((x) => x && x !== uid);
+          const otherDeps = (Array.isArray(other.dependentMembers) ? other.dependentMembers : []).filter((d) => d.linkedUid !== uid);
+          if (otherLinked.length === 0 && otherDeps.length === 0) {
+            await deleteDoc(doc(db, "families", other.familyId));
+            deleted.add(other.familyId);
+            cleaned++;
+          }
+        }
+        await updateDoc(doc(db, "users", uid), { familyId: best.familyId, updatedAt: serverTimestamp() });
+        await setDoc(
+          doc(db, "believers", `mem_${uid}`),
+          {
+            familyId: best.familyId,
+            familyName: best.familyName || `${best.headName || "Church"} Family`,
+            familyRole: best.headUid === uid ? "FAMILY_HEAD" : "FAMILY_MEMBER",
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        );
+      }
+
+      await recordAuditLog(`Web Portal: Cleaned up ${cleaned} duplicate/empty family record(s)`);
+      showToast(
+        cleaned > 0 ? `Cleaned up ${cleaned} duplicate/empty family record(s)!` : "All church families are already clean!",
+        "success"
+      );
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to clean up duplicate families. Please try again."), "error");
     }
   },
 
@@ -469,7 +995,7 @@ const actions = {
       await recordAuditLog(`Web Portal: ${enabled ? "Enabled" : "Paused"} Auto Daily Bible Verse`);
       showToast(`Auto Daily Verse ${enabled ? "enabled" : "paused"}`, "success");
     } catch (err) {
-      showToast(`Could not update Auto-Verse: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Could not update Auto-Verse setting. Please try again."), "error");
     }
   },
 
@@ -498,7 +1024,7 @@ const actions = {
       showToast(`Daily verse "${cleanRef}" published!`, "success");
       return true;
     } catch (err) {
-      showToast(`Failed to publish verse: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to publish verse. Please try again."), "error");
       return false;
     }
   },
@@ -508,7 +1034,7 @@ const actions = {
       await deleteDoc(doc(db, "bibleVerses", verseId));
       showToast("Bible verse deleted.", "success");
     } catch (err) {
-      showToast(`Delete failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to delete verse. Please try again."), "error");
     }
   },
 
@@ -537,7 +1063,7 @@ const actions = {
       showToast("Announcement broadcast to all members!", "success");
       return true;
     } catch (err) {
-      showToast(`Publish failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to publish announcement. Please try again."), "error");
       return false;
     }
   },
@@ -547,7 +1073,7 @@ const actions = {
       await deleteDoc(doc(db, "announcements", announcementId));
       showToast("Announcement removed.", "success");
     } catch (err) {
-      showToast(`Delete failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to delete announcement. Please try again."), "error");
     }
   },
 
@@ -562,7 +1088,7 @@ const actions = {
       });
       showToast("Prayer request response saved.", "success");
     } catch (err) {
-      showToast(`Update failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to save response. Please try again."), "error");
     }
   },
 
@@ -608,7 +1134,7 @@ const actions = {
         showToast("Payment claim returned to PENDING.", "info");
       }
     } catch (err) {
-      showToast(`Verification failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Verification failed. Please try again."), "error");
     }
   },
 
@@ -624,7 +1150,7 @@ const actions = {
       await recordAuditLog(`Web Portal: Marked offering ${transactionId} as ${nextStatus}`);
       showToast(`Offering marked ${nextStatus}`, "success");
     } catch (err) {
-      showToast(`Offering update failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to update offering. Please try again."), "error");
     }
   },
 
@@ -655,7 +1181,7 @@ const actions = {
       showToast(`Event "${titleEn}" published!`, "success");
       return true;
     } catch (err) {
-      showToast(`Event creation failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to create event. Please try again."), "error");
       return false;
     }
   },
@@ -665,7 +1191,7 @@ const actions = {
       await deleteDoc(doc(db, "events", eventId));
       showToast("Event deleted.", "success");
     } catch (err) {
-      showToast(`Delete failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to delete event. Please try again."), "error");
     }
   },
 
@@ -705,7 +1231,7 @@ const actions = {
       showToast(`Saved ${safeType === "BIRTHDAY" ? "birthday" : "anniversary"} for ${cleanName}!`, "success");
       return true;
     } catch (err) {
-      showToast(`Could not save celebration: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Could not save celebration. Please try again."), "error");
       return false;
     }
   },
@@ -748,7 +1274,7 @@ const actions = {
       showToast(`Church blessing posted for ${current.memberName || "member"}!`, "success");
       return true;
     } catch (err) {
-      showToast(`Could not post wish: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Could not post wish. Please try again."), "error");
       return false;
     }
   },
@@ -758,7 +1284,7 @@ const actions = {
       await deleteDoc(doc(db, "churchCelebrations", celebrationId));
       showToast("Celebration removed.", "success");
     } catch (err) {
-      showToast(`Delete failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to delete celebration. Please try again."), "error");
     }
   },
 
@@ -801,7 +1327,7 @@ const actions = {
         synced > 0 ? "success" : "info"
       );
     } catch (err) {
-      showToast(`Sync failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Sync failed. Please try again."), "error");
     }
   },
 
@@ -810,6 +1336,7 @@ const actions = {
       const normalized = {
         churchId: state.churchId,
         name: String(config.name || "GRACE AG").trim(),
+        logoUrl: config.logoUrl !== undefined ? String(config.logoUrl).trim() : (state.churchConfig?.logoUrl || ""),
         address: String(config.address || "").trim(),
         phone: String(config.phone || "").trim(),
         email: String(config.email || "").trim(),
@@ -831,7 +1358,7 @@ const actions = {
       );
       showToast("Church configuration & App Updater saved!", "success");
     } catch (err) {
-      showToast(`Save failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to save settings. Please try again."), "error");
     }
   },
 
@@ -884,7 +1411,7 @@ const actions = {
       showToast(`Pastor invite created for ${cleanName}!`, "success");
       return true;
     } catch (err) {
-      showToast(`Invite failed: ${err.message}`, "error");
+      showToast(friendlyErrorMessage(err, "Failed to create pastor invite. Please try again."), "error");
       return false;
     }
   }
@@ -941,13 +1468,7 @@ function bindShellControls() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      if (err.code === "auth/unauthorized-domain") {
-        showAuthError(
-          `This domain (${window.location.hostname}) is not authorized in Firebase Auth yet. Add "${window.location.hostname}" under Firebase Console -> Authentication -> Settings -> Authorized domains.`
-        );
-      } else {
-        showAuthError(err.message);
-      }
+      showAuthError(friendlyErrorMessage(err, "Google Sign-In could not be completed. Please try again."));
     }
   });
 
@@ -959,7 +1480,7 @@ function bindShellControls() {
     try {
       await signInWithEmailAndPassword(auth, email, password);
     } catch (err) {
-      showAuthError(err.message);
+      showAuthError(friendlyErrorMessage(err, "Invalid email or password. Please try again."));
     }
   });
 }
@@ -976,6 +1497,17 @@ function boot() {
     document.getElementById("btn-email-signin").disabled = true;
     return;
   }
+
+  // Pre-load public church branding (name & logo) for the sign-in screen
+  getDoc(doc(db, "churches", DEFAULT_CHURCH_ID))
+    .then((snap) => {
+      if (snap.exists()) {
+        const cfg = snap.data();
+        state.churchConfig = { ...state.churchConfig, ...cfg };
+        applyChurchLogoToShell(cfg.logoUrl || "");
+      }
+    })
+    .catch(() => { /* ignore pre-auth fetch error */ });
 
   onAuthStateChanged(auth, async (firebaseUser) => {
     const authScreen = document.getElementById("auth-screen");
@@ -1022,7 +1554,7 @@ function boot() {
       actions.navigate("overview");
     } catch (err) {
       console.error(err);
-      showAuthError(`Sign-in verification failed: ${err.message}`);
+      showAuthError(friendlyErrorMessage(err, "Sign-in verification failed. Please try again."));
       await signOut(auth);
     }
   });

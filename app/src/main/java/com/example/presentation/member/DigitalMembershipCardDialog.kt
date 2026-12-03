@@ -52,6 +52,7 @@ import com.example.R
 import com.example.core.model.BelieverMember
 import com.example.core.util.QrCodeGenerator
 import com.example.core.util.launchActivitySafely
+import com.example.presentation.common.ChurchLogoImage
 import com.example.presentation.common.MemberAvatar
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.DeepRoyalNavy
@@ -70,7 +71,8 @@ fun DigitalMembershipCardDialog(
   member: BelieverMember,
   onDismiss: () -> Unit,
   onShare: (() -> Unit)? = null,
-  churchName: String = ""
+  churchName: String = "",
+  churchLogoUrl: String = ""
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
   val qrMatrix = remember(member.verificationToken, member.membershipId) {
@@ -119,10 +121,12 @@ fun DigitalMembershipCardDialog(
                   .background(Color.White),
                 contentAlignment = Alignment.Center
               ) {
-                Image(
-                  painter = painterResource(id = R.drawable.ic_church_logo),
+                ChurchLogoImage(
+                  logoUrl = churchLogoUrl,
                   contentDescription = null,
-                  modifier = Modifier.size(30.dp)
+                  modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
                 )
               }
               Spacer(modifier = Modifier.width(10.dp))

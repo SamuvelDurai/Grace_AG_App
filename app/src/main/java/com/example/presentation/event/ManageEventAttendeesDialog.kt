@@ -252,7 +252,7 @@ fun ManageEventAttendeesDialog(
             }.onFailure { err ->
               Toast.makeText(
                 context,
-                err.localizedMessage ?: "Failed to update attendees",
+                com.example.core.util.FriendlyErrorMessage.from(err, "Failed to update attendees. Please try again."),
                 Toast.LENGTH_LONG
               ).show()
             }

@@ -284,7 +284,7 @@ fun PastorFinanceScreen(
                     coroutineScope.launch {
                       financeRepository.verifyOfferingTransaction(tx.transactionId, approve = true)
                         .onSuccess { Toast.makeText(context, "Offering verified (${it.receiptNumber})", Toast.LENGTH_SHORT).show() }
-                        .onFailure { Toast.makeText(context, it.localizedMessage ?: "Verification failed", Toast.LENGTH_LONG).show() }
+                        .onFailure { Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(it, "Verification failed. Please try again."), Toast.LENGTH_LONG).show() }
                     }
                   },
                   colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
@@ -298,7 +298,7 @@ fun PastorFinanceScreen(
                     coroutineScope.launch {
                       financeRepository.verifyOfferingTransaction(tx.transactionId, approve = false)
                         .onSuccess { Toast.makeText(context, "Offering marked rejected", Toast.LENGTH_SHORT).show() }
-                        .onFailure { Toast.makeText(context, it.localizedMessage ?: "Action failed", Toast.LENGTH_LONG).show() }
+                        .onFailure { Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(it, "Action could not be completed. Please try again."), Toast.LENGTH_LONG).show() }
                     }
                   },
                   border = BorderStroke(1.dp, ErrorRed),
@@ -331,7 +331,7 @@ fun PastorFinanceScreen(
                 }
                 Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
               }.onFailure { err ->
-                Toast.makeText(context, err.localizedMessage ?: "Failed to generate family dues", Toast.LENGTH_LONG).show()
+                Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to generate family dues. Please try again."), Toast.LENGTH_LONG).show()
               }
             }
           },
@@ -472,7 +472,7 @@ fun PastorFinanceScreen(
                         res.onSuccess {
                           Toast.makeText(context, "Marked family bill paid (${it.receiptNumber})", Toast.LENGTH_SHORT).show()
                         }.onFailure { err ->
-                          Toast.makeText(context, err.localizedMessage ?: "Failed to update payment", Toast.LENGTH_LONG).show()
+                          Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to update payment. Please try again."), Toast.LENGTH_LONG).show()
                         }
                       }
                     },
@@ -491,7 +491,7 @@ fun PastorFinanceScreen(
                     coroutineScope.launch {
                       financeRepository.paySubscription(subscriptionId = sub.subscriptionId)
                         .onSuccess { Toast.makeText(context, "Verified & marked PAID (${it.receiptNumber})", Toast.LENGTH_SHORT).show() }
-                        .onFailure { Toast.makeText(context, it.localizedMessage ?: "Verification failed", Toast.LENGTH_LONG).show() }
+                        .onFailure { Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(it, "Verification failed. Please try again."), Toast.LENGTH_LONG).show() }
                     }
                   },
                   colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen),
@@ -505,7 +505,7 @@ fun PastorFinanceScreen(
                     coroutineScope.launch {
                       financeRepository.rejectSubscriptionPayment(sub.subscriptionId)
                         .onSuccess { Toast.makeText(context, "Returned bill to PENDING", Toast.LENGTH_SHORT).show() }
-                        .onFailure { Toast.makeText(context, it.localizedMessage ?: "Action failed", Toast.LENGTH_LONG).show() }
+                        .onFailure { Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(it, "Action could not be completed. Please try again."), Toast.LENGTH_LONG).show() }
                     }
                   },
                   border = BorderStroke(1.dp, ErrorRed),

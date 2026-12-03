@@ -142,7 +142,8 @@ fun FamilyMembersSection(
     OutlinedTextField(
       value = familyName,
       onValueChange = onFamilyNameChange,
-      label = { Text("Family Name (e.g., Samuel Durai Family)", color = TextSlate) },
+      label = { Text("Family Name", color = TextSlate) },
+      placeholder = { Text("Enter family name", color = TextMuted) },
       modifier = Modifier
         .fillMaxWidth()
         .testTag("family_name_input"),

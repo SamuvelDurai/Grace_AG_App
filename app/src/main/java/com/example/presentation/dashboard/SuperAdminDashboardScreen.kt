@@ -34,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Church
+import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Menu
@@ -122,6 +123,8 @@ import com.example.presentation.auth.AuthUiState
 import com.example.presentation.auth.AuthViewModel
 import com.example.presentation.common.AdminExclusiveNotificationsCard
 import com.example.presentation.common.AnimatedEntranceItem
+import com.example.presentation.common.ChurchLogoImage
+import com.example.presentation.common.ChurchLogoSettingsCard
 import com.example.presentation.common.ChurchPageHeroBanner
 import com.example.presentation.common.ChurchSettingsDrawerContent
 import com.example.presentation.common.InlineLanguagePreferenceCard
@@ -322,8 +325,8 @@ fun SuperAdminDashboardScreen(
                   .background(SoftBlueContainer),
                 contentAlignment = Alignment.Center
               ) {
-                Image(
-                  painter = painterResource(id = R.drawable.ic_church_logo),
+                ChurchLogoImage(
+                  logoUrl = churchConfig.logoUrl,
                   contentDescription = null,
                   modifier = Modifier
                     .size(32.dp)
@@ -501,6 +504,7 @@ fun SuperAdminDashboardScreen(
               churchAdminRepository = churchAdminRepository,
               memberRepository = memberRepository,
               churchId = churchId,
+              currentUid = userProfile.uid,
               actorName = actorName
             )
             2 -> AdminChurchConfigTab(
@@ -719,6 +723,7 @@ private fun AdminAccountsTab(
   churchAdminRepository: ChurchAdminRepository,
   memberRepository: MemberRepository,
   churchId: String,
+  currentUid: String,
   actorName: String
 ) {
   val context = LocalContext.current
@@ -732,6 +737,8 @@ private fun AdminAccountsTab(
   var showCreatePastorDialog by remember { mutableStateOf(false) }
   var previewPhotoAccount by remember { mutableStateOf<Pair<UserProfile, BelieverMember?>?>(null) }
   var isUploadingPhoto by remember { mutableStateOf(false) }
+  var deletingAccount by remember { mutableStateOf<UserProfile?>(null) }
+  var isDeletingAccount by remember { mutableStateOf(false) }
 
   val adminPhotoPickerLauncher = rememberLauncherForActivityResult(
     contract = ActivityResultContracts.PickVisualMedia()
@@ -761,7 +768,7 @@ private fun AdminAccountsTab(
             previewPhotoAccount = account.copy(photoUrl = savedPhoto) to targetMember.copy(profilePhotoUrl = savedPhoto)
             Toast.makeText(context, "Updated photo for ${account.displayName}", Toast.LENGTH_SHORT).show()
           }.onFailure { err ->
-            Toast.makeText(context, err.localizedMessage ?: "Failed to save photo", Toast.LENGTH_LONG).show()
+            Toast.makeText(context, com.example.core.util.FriendlyErrorMessage.from(err, "Failed to save photo. Please try again."), Toast.LENGTH_LONG).show()
           }
         } else {
           isUploadingPhoto = false
@@ -810,10 +817,84 @@ private fun AdminAccountsTab(
     )
   }
 
+  if (deletingAccount != null) {
+    val target = deletingAccount!!
+    AlertDialog(
+      onDismissRequest = { if (!isDeletingAccount) deletingAccount = null },
+      containerColor = SurfaceWhite,
+      title = {
+        Text(
+          text = "Permanently Delete User?",
+          style = MaterialTheme.typography.titleMedium.copy(
+            fontWeight = FontWeight.Bold,
+            color = ErrorRed
+          )
+        )
+      },
+      text = {
+        Text(
+          text = "Permanently delete ${target.displayName.ifBlank { target.email.ifBlank { target.uid } }} (${target.userRole.name}) and remove their membership profile, application, family link, and lookup records? This action cannot be undone.",
+          style = MaterialTheme.typography.bodyMedium.copy(color = TextSlate)
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            isDeletingAccount = true
+            coroutineScope.launch {
+              val result = churchAdminRepository.permanentlyDeleteUser(
+                targetUser = target,
+                actorName = actorName,
+                actorRole = UserRole.SUPER_ADMIN,
+                churchId = resolvedChurchId
+              )
+              isDeletingAccount = false
+              deletingAccount = null
+              result.fold(
+                onSuccess = {
+                  isStatusError = false
+                  statusMessage = "Permanently deleted ${target.displayName.ifBlank { target.uid }}."
+                },
+                onFailure = { err ->
+                  isStatusError = true
+                  statusMessage = err.message ?: "Failed to permanently delete user."
+                }
+              )
+            }
+          },
+          enabled = !isDeletingAccount,
+          colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = TextWhite),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier
+            .heightIn(min = 48.dp)
+            .testTag("confirm_admin_delete_user_button")
+        ) {
+          Text(
+            text = if (isDeletingAccount) "Deleting..." else "Delete Permanently",
+            color = TextWhite,
+            fontWeight = FontWeight.Bold
+          )
+        }
+      },
+      dismissButton = {
+        OutlinedButton(
+          onClick = { deletingAccount = null },
+          enabled = !isDeletingAccount,
+          border = BorderStroke(1.dp, SoftBlueBorder),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+          Text("Cancel", color = TextDeepNavy, fontWeight = FontWeight.SemiBold)
+        }
+      }
+    )
+  }
+
   val filteredAccounts = remember(accounts, selectedFilter) {
     when (selectedFilter) {
       "PASTOR" -> accounts.filter { it.userRole == UserRole.PASTOR }
       "BELIEVER" -> accounts.filter { it.userRole == UserRole.BELIEVER }
+      "SUSPENDED" -> accounts.filter { it.status == AccountStatus.SUSPENDED }
       "REVIEW" -> accounts.filter { it.status != AccountStatus.APPROVED }
       else -> accounts
     }
@@ -897,6 +978,7 @@ private fun AdminAccountsTab(
           "ALL" to "All (${accounts.size})",
           "PASTOR" to "Pastors (${accounts.count { it.userRole == UserRole.PASTOR }})",
           "BELIEVER" to "Believers (${accounts.count { it.userRole == UserRole.BELIEVER }})",
+          "SUSPENDED" to "Suspended (${accounts.count { it.status == AccountStatus.SUSPENDED }})",
           "REVIEW" to "Needs Review (${accounts.count { it.status != AccountStatus.APPROVED }})"
         )
         items(filters, key = { it.first }) { (key, label) ->
@@ -1023,7 +1105,7 @@ private fun AdminAccountsTab(
             }
           }
 
-          if (!isSuperAdmin) {
+          if (!isSuperAdmin && account.uid != currentUid) {
             Spacer(modifier = Modifier.height(12.dp))
             Row(
               modifier = Modifier.fillMaxWidth(),
@@ -1037,7 +1119,8 @@ private fun AdminAccountsTab(
                       uid = account.uid,
                       role = nextRole,
                       status = account.status,
-                      actorName = actorName
+                      actorName = actorName,
+                      churchId = resolvedChurchId
                     )
                     statusMessage = result.fold(
                       onSuccess = {
@@ -1078,7 +1161,8 @@ private fun AdminAccountsTab(
                       uid = account.uid,
                       role = account.userRole,
                       status = nextStatus,
-                      actorName = actorName
+                      actorName = actorName,
+                      churchId = resolvedChurchId
                     )
                     statusMessage = result.fold(
                       onSuccess = {
@@ -1100,15 +1184,50 @@ private fun AdminAccountsTab(
                 modifier = Modifier
                   .weight(1f)
                   .heightIn(min = 48.dp)
+                  .testTag("admin_status_toggle_${account.uid}")
               ) {
                 Text(
-                  text = if (isApproved) "Suspend" else "Approve",
+                  text = when {
+                    isApproved -> "Suspend"
+                    account.status == AccountStatus.SUSPENDED -> "Reactivate"
+                    else -> "Approve"
+                  },
                   color = TextWhite,
                   fontWeight = FontWeight.Bold,
                   maxLines = 1,
                   style = MaterialTheme.typography.labelSmall
                 )
               }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedButton(
+              onClick = { deletingAccount = account },
+              border = BorderStroke(1.dp, ErrorRed),
+              shape = RoundedCornerShape(10.dp),
+              colors = ButtonDefaults.outlinedButtonColors(
+                containerColor = SurfaceWhite,
+                contentColor = ErrorRed
+              ),
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("admin_delete_user_${account.uid}")
+            ) {
+              Icon(
+                imageVector = Icons.Default.DeleteForever,
+                contentDescription = null,
+                tint = ErrorRed,
+                modifier = Modifier.size(16.dp)
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = "Permanently Delete User",
+                color = ErrorRed,
+                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelSmall
+              )
             }
           }
         }
@@ -1143,6 +1262,8 @@ private fun AdminChurchConfigTab(
   var saveMessage by remember { mutableStateOf<String?>(null) }
   var isError by remember { mutableStateOf(false) }
   var isSaving by remember { mutableStateOf(false) }
+  var isSavingLogo by remember { mutableStateOf(false) }
+  val context = LocalContext.current
 
   LaunchedEffect(savedConfig) {
     churchName = savedConfig.name
@@ -1172,6 +1293,37 @@ private fun AdminChurchConfigTab(
           fontWeight = FontWeight.Bold,
           color = TextDeepNavy
         )
+      )
+    }
+
+    item {
+      ChurchLogoSettingsCard(
+        currentLogoUrl = savedConfig.logoUrl,
+        isSaving = isSavingLogo,
+        onSaveLogoUrl = { normalizedUrl ->
+          isSavingLogo = true
+          coroutineScope.launch {
+            val res = churchAdminRepository.updateChurchLogoUrl(
+              rawLogoUrl = normalizedUrl,
+              actorName = actorName,
+              churchId = churchId
+            )
+            isSavingLogo = false
+            res.onSuccess { saved ->
+              Toast.makeText(
+                context,
+                if (saved.isBlank()) "Church logo reset to default." else "Church logo updated across app!",
+                Toast.LENGTH_SHORT
+              ).show()
+            }.onFailure { err ->
+              Toast.makeText(
+                context,
+                com.example.core.util.FriendlyErrorMessage.from(err, "Failed to update church logo. Please try again."),
+                Toast.LENGTH_LONG
+              ).show()
+            }
+          }
+        }
       )
     }
 
@@ -1273,7 +1425,7 @@ private fun AdminChurchConfigTab(
             value = upiId,
             onValueChange = { upiId = it; saveMessage = null },
             label = { Text("Church UPI ID (Optional — for GPay/PhonePe)", color = TextSlate) },
-            placeholder = { Text("e.g. graceag@sbi", color = TextSlate.copy(alpha = 0.6f)) },
+            placeholder = { Text("Enter church UPI ID", color = TextSlate.copy(alpha = 0.6f)) },
             modifier = Modifier.fillMaxWidth().testTag("church_upi_input"),
             shape = RoundedCornerShape(12.dp),
             colors = fieldColors
@@ -1339,8 +1491,8 @@ private fun AdminChurchConfigTab(
               OutlinedTextField(
                 value = updateDownloadUrl,
                 onValueChange = { updateDownloadUrl = it; saveMessage = null },
-                label = { Text("Direct APK URL (e.g. GitHub Releases)", color = TextSlate) },
-                placeholder = { Text("https://github.com/.../grace-ag-v1.1.apk", color = TextSlate.copy(alpha = 0.6f)) },
+                label = { Text("Direct APK Download URL", color = TextSlate) },
+                placeholder = { Text("https://...", color = TextSlate.copy(alpha = 0.6f)) },
                 modifier = Modifier.fillMaxWidth().testTag("church_update_url_input"),
                 shape = RoundedCornerShape(12.dp),
                 colors = fieldColors
@@ -1415,7 +1567,7 @@ private fun AdminChurchConfigTab(
                   },
                   onFailure = { err ->
                     isError = true
-                    saveMessage = err.message ?: "Unable to save configurations."
+                    saveMessage = com.example.core.util.FriendlyErrorMessage.from(err, "Unable to save configurations. Please try again.")
                   }
                 )
               }
@@ -1727,7 +1879,7 @@ private fun CreatePastorAccountDialog(
             result.onSuccess { created ->
               onSuccess(created)
             }.onFailure { err ->
-              errorMsg = err.localizedMessage ?: "Failed to create Pastor account."
+              errorMsg = com.example.core.util.FriendlyErrorMessage.from(err, "Failed to create Pastor account. Please try again.")
             }
           }
         },

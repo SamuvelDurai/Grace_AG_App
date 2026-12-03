@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.rememberCoroutineScope
 import com.example.R
 import com.example.core.localization.LanguageManager
 import com.example.core.model.ChurchConfig
@@ -75,6 +76,7 @@ import com.example.core.model.UserProfile
 import com.example.core.model.UserRole
 import com.example.core.notifications.DailyVerseAlarmScheduler
 import com.example.core.notifications.NotificationHelper
+import com.example.data.admin.ChurchAdminRepository
 import com.example.presentation.auth.AuthViewModel
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.ErrorRed
@@ -88,6 +90,7 @@ import com.example.ui.theme.TextSlate
 import com.example.ui.theme.TextWhite
 import com.example.ui.theme.AccentAmber
 import com.example.ui.theme.SoftAmberContainer
+import kotlinx.coroutines.launch
 
 data class RoleAlertHighlight(
   val id: String,
@@ -587,11 +590,14 @@ fun PastorExclusiveSettingsTab(
   onOpenPrayers: () -> Unit,
   onOpenDailyVerse: () -> Unit,
   onOpenMembers: () -> Unit,
+  churchAdminRepository: ChurchAdminRepository? = null,
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
+  val coroutineScope = rememberCoroutineScope()
   val isTamil = currentLanguage == LanguageManager.LANG_TAMIL
   val churchId = userProfile.churchId.ifBlank { "church_main" }
+  var isSavingLogo by remember { mutableStateOf(false) }
 
   LazyColumn(
     modifier = modifier
@@ -618,6 +624,40 @@ fun PastorExclusiveSettingsTab(
         currentLanguage = currentLanguage,
         onOpenProfile = onOpenProfile
       )
+    }
+
+    // 1b. Church Logo Branding (Google Drive Link)
+    if (churchAdminRepository != null) {
+      item {
+        ChurchLogoSettingsCard(
+          currentLogoUrl = churchConfig.logoUrl,
+          isSaving = isSavingLogo,
+          onSaveLogoUrl = { normalizedUrl ->
+            isSavingLogo = true
+            coroutineScope.launch {
+              val res = churchAdminRepository.updateChurchLogoUrl(
+                rawLogoUrl = normalizedUrl,
+                actorName = userProfile.displayName.ifBlank { "Pastor" },
+                churchId = churchId
+              )
+              isSavingLogo = false
+              res.onSuccess { saved ->
+                Toast.makeText(
+                  context,
+                  if (saved.isBlank()) "Church logo reset to default." else "Church logo updated across app!",
+                  Toast.LENGTH_SHORT
+                ).show()
+              }.onFailure { err ->
+                Toast.makeText(
+                  context,
+                  com.example.core.util.FriendlyErrorMessage.from(err, "Failed to update church logo. Please try again."),
+                  Toast.LENGTH_LONG
+                ).show()
+              }
+            }
+          }
+        )
+      }
     }
 
     // 2. Exclusive Pastor Notification Controls
