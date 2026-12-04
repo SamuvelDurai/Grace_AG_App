@@ -2,8 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GRACE AG — Pastor & Super Admin Portal</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F1B2D" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="GRACE AG" />
+  <title>GRACE AG — Church App &amp; Ministry Portal</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Tamil:wght@400;500;600;700&family=Playfair+Display:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
@@ -16,13 +24,13 @@
       <div class="auth-brand">
         <div id="auth-brand-emblem" class="brand-emblem" aria-hidden="true">✝</div>
         <div>
-          <span class="brand-kicker">CHURCH MANAGEMENT PORTAL</span>
+          <span class="brand-kicker">CHURCH MOBILE &amp; WEB APP</span>
           <h1>GRACE AG</h1>
         </div>
       </div>
 
       <p class="auth-subtitle">
-        Pastor &amp; Super Admin Web Desk — synced live with the GRACE AG Android mobile app.
+        Works on <strong>iPhone, iPad, Android &amp; Desktop</strong> — synced live for Believers, Pastors, and Super Admins.
       </p>
 
       <div id="config-warning" class="alert alert-warning hidden"></div>
@@ -38,24 +46,34 @@
         <span>Continue with Google</span>
       </button>
 
-      <div class="auth-divider"><span>or sign in with email</span></div>
+      <div class="auth-divider"><span>or use email &amp; password</span></div>
 
       <form id="email-login-form" class="stack-sm">
+        <label id="signup-name-field" class="field hidden">
+          <span>Full Name</span>
+          <input id="login-fullname" type="text" placeholder="Enter your full name" autocomplete="name" />
+        </label>
         <label class="field">
           <span>Email Address</span>
-          <input id="login-email" type="email" required placeholder="pastor@graceag.org" autocomplete="email" />
+          <input id="login-email" type="email" required placeholder="Enter your email address" autocomplete="email" />
         </label>
         <label class="field">
           <span>Password</span>
-          <input id="login-password" type="password" required placeholder="••••••••" autocomplete="current-password" />
+          <input id="login-password" type="password" required minlength="6" placeholder="••••••••" autocomplete="current-password" />
         </label>
         <button id="btn-email-signin" type="submit" class="btn btn-primary btn-lg btn-full">
-          Sign In to Portal
+          Sign In
         </button>
       </form>
 
+      <div style="text-align:center;margin-top:12px;">
+        <button id="btn-toggle-auth-mode" type="button" class="btn-link">
+          New Believer? Create an account
+        </button>
+      </div>
+
       <p class="auth-footnote">
-        Access is restricted to approved <strong>Pastors</strong> and <strong>Super Admins</strong>.
+        📱 <strong>On iPhone?</strong> Open in Safari, tap <strong>Share (⬆️)</strong> → <strong>Add to Home Screen</strong> to install GRACE AG like a native app.
       </p>
     </div>
   </div>
@@ -67,44 +85,67 @@
         <div id="sidebar-brand-emblem" class="brand-emblem sm" aria-hidden="true">✝</div>
         <div class="sidebar-brand-text">
           <div id="sidebar-church-name" class="sidebar-title">GRACE AG</div>
-          <div id="sidebar-role-badge" class="role-pill">PASTOR</div>
+          <div id="sidebar-role-badge" class="role-pill">BELIEVER</div>
         </div>
         <button id="btn-close-sidebar" class="icon-btn mobile-only" type="button" aria-label="Close navigation">✕</button>
       </div>
 
       <nav class="sidebar-nav" aria-label="Portal Navigation">
-        <div class="nav-section-label">MINISTRY DESK</div>
-        <button class="nav-item active" data-route="overview" type="button">
-          <span class="nav-icon">◈</span><span>Overview</span>
-        </button>
-        <button class="nav-item" data-route="members" type="button">
-          <span class="nav-icon">👥</span><span>Members &amp; Approvals</span>
-          <span id="badge-pending-members" class="nav-badge hidden">0</span>
-        </button>
-        <button class="nav-item" data-route="families" type="button">
-          <span class="nav-icon">🏠</span><span>Families</span>
-        </button>
-        <button class="nav-item" data-route="birthdays" type="button">
-          <span class="nav-icon">🎂</span><span>Birthdays &amp; Wishes</span>
-          <span id="badge-week-birthdays" class="nav-badge hidden">0</span>
-        </button>
-        <button class="nav-item" data-route="verses" type="button">
-          <span class="nav-icon">📖</span><span>Daily Bible Verse</span>
-        </button>
-        <button class="nav-item" data-route="announcements" type="button">
-          <span class="nav-icon">📣</span><span>Announcements</span>
-        </button>
-        <button class="nav-item" data-route="prayers" type="button">
-          <span class="nav-icon">🙏</span><span>Prayer Requests</span>
-          <span id="badge-open-prayers" class="nav-badge hidden">0</span>
-        </button>
-        <button class="nav-item" data-route="giving" type="button">
-          <span class="nav-icon">₹</span><span>Giving &amp; Dues</span>
-          <span id="badge-pending-payments" class="nav-badge hidden">0</span>
-        </button>
-        <button class="nav-item" data-route="events" type="button">
-          <span class="nav-icon">📅</span><span>Events</span>
-        </button>
+        <!-- Believer Navigation (Desktop / iPad) -->
+        <div id="believer-nav-group" class="hidden">
+          <div class="nav-section-label">MY CHURCH</div>
+          <button class="nav-item active" data-route="b-home" type="button">
+            <span class="nav-icon">🏠</span><span>Home &amp; Notices</span>
+          </button>
+          <button class="nav-item" data-route="b-giving" type="button">
+            <span class="nav-icon">₹</span><span>Giving &amp; Monthly Dues</span>
+          </button>
+          <button class="nav-item" data-route="b-events" type="button">
+            <span class="nav-icon">📅</span><span>Events &amp; Sermons</span>
+          </button>
+          <button class="nav-item" data-route="b-prayer" type="button">
+            <span class="nav-icon">🙏</span><span>Prayer &amp; Care</span>
+          </button>
+          <button class="nav-item" data-route="b-profile" type="button">
+            <span class="nav-icon">🪪</span><span>ID Card &amp; Family</span>
+          </button>
+        </div>
+
+        <!-- Pastor / Ministry Desk Navigation -->
+        <div id="pastor-nav-group" class="hidden">
+          <div class="nav-section-label">MINISTRY DESK</div>
+          <button class="nav-item active" data-route="overview" type="button">
+            <span class="nav-icon">◈</span><span>Overview</span>
+          </button>
+          <button class="nav-item" data-route="members" type="button">
+            <span class="nav-icon">👥</span><span>Members &amp; Approvals</span>
+            <span id="badge-pending-members" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-route="families" type="button">
+            <span class="nav-icon">🏠</span><span>Families</span>
+          </button>
+          <button class="nav-item" data-route="birthdays" type="button">
+            <span class="nav-icon">🎂</span><span>Birthdays &amp; Wishes</span>
+            <span id="badge-week-birthdays" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-route="verses" type="button">
+            <span class="nav-icon">📖</span><span>Daily Bible Verse</span>
+          </button>
+          <button class="nav-item" data-route="announcements" type="button">
+            <span class="nav-icon">📣</span><span>Announcements</span>
+          </button>
+          <button class="nav-item" data-route="prayers" type="button">
+            <span class="nav-icon">🙏</span><span>Prayer Requests</span>
+            <span id="badge-open-prayers" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-route="giving" type="button">
+            <span class="nav-icon">₹</span><span>Giving &amp; Dues</span>
+            <span id="badge-pending-payments" class="nav-badge hidden">0</span>
+          </button>
+          <button class="nav-item" data-route="events" type="button">
+            <span class="nav-icon">📅</span><span>Events</span>
+          </button>
+        </div>
 
         <div id="super-admin-nav-group" class="hidden">
           <div class="nav-section-label">SUPER ADMIN</div>
@@ -122,7 +163,7 @@
 
       <div class="sidebar-footer">
         <div class="current-user-box">
-          <div id="user-avatar" class="avatar-circle">PA</div>
+          <div id="user-avatar" class="avatar-circle">GA</div>
           <div class="user-meta">
             <div id="user-name" class="user-name">Loading...</div>
             <div id="user-email" class="user-email"></div>
@@ -139,7 +180,7 @@
         <div class="topbar-left">
           <button id="btn-open-sidebar" class="icon-btn mobile-only" type="button" aria-label="Open navigation">☰</button>
           <div>
-            <h2 id="page-title" class="page-title">Overview</h2>
+            <h2 id="page-title" class="page-title">GRACE AG</h2>
             <p id="page-subtitle" class="page-subtitle">Live Firestore sync active</p>
           </div>
         </div>
@@ -150,6 +191,30 @@
       </header>
 
       <main id="page-content" class="page-content"></main>
+
+      <!-- iPhone / Mobile Bottom Tab Bar for Believers -->
+      <nav id="believer-bottom-nav" class="bottom-nav hidden" aria-label="Believer Bottom Navigation">
+        <button class="bottom-nav-item active" data-route="b-home" type="button">
+          <span class="bnav-icon">🏠</span>
+          <span class="bnav-label">Home</span>
+        </button>
+        <button class="bottom-nav-item" data-route="b-giving" type="button">
+          <span class="bnav-icon">₹</span>
+          <span class="bnav-label">Giving</span>
+        </button>
+        <button class="bottom-nav-item" data-route="b-events" type="button">
+          <span class="bnav-icon">📅</span>
+          <span class="bnav-label">Events</span>
+        </button>
+        <button class="bottom-nav-item" data-route="b-prayer" type="button">
+          <span class="bnav-icon">🙏</span>
+          <span class="bnav-label">Prayer</span>
+        </button>
+        <button class="bottom-nav-item" data-route="b-profile" type="button">
+          <span class="bnav-icon">🪪</span>
+          <span class="bnav-label">Profile</span>
+        </button>
+      </nav>
     </div>
   </div>
 

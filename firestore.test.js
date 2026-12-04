@@ -1662,6 +1662,253 @@ test("Believer can self-join a same-church family without hijacking Head, delete
   );
 });
 
+test("Multi-month subscriptions validate monthKey and rejectionReason, block believer amountDue tampering, and allow Pastor reject/waive", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("pastor_mm").set({
+      uid: "pastor_mm",
+      displayName: "Pastor Samuel",
+      role: "PASTOR",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("member_mm").set({
+      uid: "member_mm",
+      displayName: "Hannah Paul",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "APPROVED",
+      familyId: "fam_member_mm"
+    });
+  });
+
+  const pastorDb = testEnv.authenticatedContext("pastor_mm").firestore();
+  const memberDb = testEnv.authenticatedContext("member_mm").firestore();
+
+  const novSubId = "sub_fam_member_mm_2026_11";
+  const decSubId = "sub_fam_member_mm_2026_12";
+
+  // Pastor generates bills with monthKey and rejectionReason fields
+  await assertSucceeds(
+    pastorDb.collection("subscriptions").doc(novSubId).set({
+      subscriptionId: novSubId,
+      churchId: "church_main",
+      uid: "member_mm",
+      familyId: "fam_member_mm",
+      monthKey: "2026_11",
+      monthYear: "November 2026",
+      amountDue: 500,
+      amountPaid: 0,
+      status: "PENDING",
+      dueDate: "10 Nov 2026",
+      rejectionReason: ""
+    })
+  );
+  await assertSucceeds(
+    pastorDb.collection("subscriptions").doc(decSubId).set({
+      subscriptionId: decSubId,
+      churchId: "church_main",
+      uid: "member_mm",
+      familyId: "fam_member_mm",
+      monthKey: "2026_12",
+      monthYear: "December 2026",
+      amountDue: 500,
+      amountPaid: 0,
+      status: "PENDING",
+      dueDate: "10 Dec 2026",
+      rejectionReason: ""
+    })
+  );
+
+  // Believer CANNOT tamper with amountDue during payment submission
+  await assertFails(
+    memberDb.collection("subscriptions").doc(novSubId).update({
+      amountDue: 1,
+      status: "PENDING_VERIFICATION",
+      amountPaid: 0
+    })
+  );
+
+  // Oversized rejectionReason is blocked by schema rules
+  await assertFails(
+    pastorDb.collection("subscriptions").doc(novSubId).update({
+      rejectionReason: "R".repeat(320)
+    })
+  );
+
+  // Member submits overdue November payment proof; Pastor rejects with reason; Pastor waives December
+  await assertSucceeds(
+    memberDb.collection("subscriptions").doc(novSubId).update({
+      status: "PENDING_VERIFICATION",
+      amountPaid: 0,
+      transactionReference: "UTR12345678",
+      receiptNumber: "REQ-SUB-202611-0001",
+      rejectionReason: ""
+    })
+  );
+  await assertSucceeds(
+    pastorDb.collection("subscriptions").doc(novSubId).update({
+      status: "PENDING",
+      amountPaid: 0,
+      transactionReference: "",
+      receiptNumber: "",
+      rejectionReason: "UTR not matched on bank statement"
+    })
+  );
+  await assertSucceeds(
+    pastorDb.collection("subscriptions").doc(decSubId).update({
+      status: "WAIVED",
+      amountPaid: 0,
+      paymentMethod: "WAIVED",
+      rejectionReason: ""
+    })
+  );
+});
+
+test("Announcements and Events support hybrid image attachments, validate URL/size, allow image-only delete by Pastor/Admin, and block Believer edits", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("admin_img").set({
+      uid: "admin_img",
+      displayName: "Super Admin",
+      role: "SUPER_ADMIN",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("pastor_img").set({
+      uid: "pastor_img",
+      displayName: "Pastor Thomas",
+      role: "PASTOR",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("believer_img").set({
+      uid: "believer_img",
+      displayName: "Sister Ruth",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext("admin_img").firestore();
+  const pastorDb = testEnv.authenticatedContext("pastor_img").firestore();
+  const believerDb = testEnv.authenticatedContext("believer_img").firestore();
+
+  const validDataUri = "data:image/jpeg;base64," + "A".repeat(180000);
+  const validDriveUrl = "https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOpQrStUvWxYz12345&sz=w1600";
+  const oversizedDataUri = "data:image/jpeg;base64," + "A".repeat(265000);
+
+  // Pastor can publish announcement with compressed uploaded image; Super Admin can publish event with Drive link
+  await assertSucceeds(
+    pastorDb.collection("announcements").doc("ann_img_1").set({
+      announcementId: "ann_img_1",
+      churchId: "church_main",
+      titleEnglish: "Fasting Prayer Poster",
+      titleTamil: "உபவாச ஜெபம்",
+      bodyEnglish: "Join us Friday 6 PM",
+      category: "FASTING_PRAYER",
+      imageUrl: validDataUri,
+      createdAtMillis: 1730000000000
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("events").doc("evt_img_1").set({
+      eventId: "evt_img_1",
+      churchId: "church_main",
+      titleEnglish: "Youth Revival Camp",
+      eventDate: "Saturday, 20 Dec 2026",
+      capacity: 150,
+      registeredCount: 0,
+      attendeeIds: [],
+      category: "YOUTH_EVENT",
+      imageUrl: validDriveUrl,
+      createdAtMillis: 1730000000000
+    })
+  );
+
+  // Reject unsafe schemes (javascript:, http://, SVG data URI) and oversized payloads (>260,000 chars)
+  await assertFails(
+    pastorDb.collection("announcements").doc("ann_bad_js").set({
+      announcementId: "ann_bad_js",
+      churchId: "church_main",
+      titleEnglish: "Bad JS",
+      imageUrl: "javascript:alert(1)"
+    })
+  );
+  await assertFails(
+    pastorDb.collection("announcements").doc("ann_bad_http").set({
+      announcementId: "ann_bad_http",
+      churchId: "church_main",
+      titleEnglish: "Bad HTTP",
+      imageUrl: "http://example.com/poster.jpg"
+    })
+  );
+  await assertFails(
+    pastorDb.collection("announcements").doc("ann_bad_svg").set({
+      announcementId: "ann_bad_svg",
+      churchId: "church_main",
+      titleEnglish: "Bad SVG",
+      imageUrl: "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="
+    })
+  );
+  await assertFails(
+    pastorDb.collection("announcements").doc("ann_too_big").set({
+      announcementId: "ann_too_big",
+      churchId: "church_main",
+      titleEnglish: "Too Big",
+      imageUrl: oversizedDataUri
+    })
+  );
+  await assertFails(
+    adminDb.collection("events").doc("evt_too_big").set({
+      eventId: "evt_too_big",
+      churchId: "church_main",
+      titleEnglish: "Too Big Event",
+      eventDate: "20 Dec 2026",
+      imageUrl: oversizedDataUri
+    })
+  );
+
+  // Believer can read both and RSVP to the event with imageUrl, but CANNOT modify imageUrl or delete either post
+  await assertSucceeds(believerDb.collection("announcements").doc("ann_img_1").get());
+  await assertSucceeds(believerDb.collection("events").doc("evt_img_1").get());
+  await assertSucceeds(
+    believerDb.collection("events").doc("evt_img_1").update({
+      attendeeIds: ["believer_img"],
+      registeredCount: 1
+    })
+  );
+  await assertFails(
+    believerDb.collection("announcements").doc("ann_img_1").update({
+      imageUrl: ""
+    })
+  );
+  await assertFails(
+    believerDb.collection("events").doc("evt_img_1").update({
+      imageUrl: ""
+    })
+  );
+  await assertFails(believerDb.collection("announcements").doc("ann_img_1").delete());
+  await assertFails(believerDb.collection("events").doc("evt_img_1").delete());
+
+  // Pastor & Super Admin can remove image only (reclaiming storage) while keeping post & RSVPs, then delete post
+  await assertSucceeds(
+    adminDb.collection("announcements").doc("ann_img_1").update({
+      imageUrl: ""
+    })
+  );
+  await assertSucceeds(
+    pastorDb.collection("events").doc("evt_img_1").update({
+      imageUrl: ""
+    })
+  );
+  await assertSucceeds(adminDb.collection("announcements").doc("ann_img_1").delete());
+  await assertSucceeds(pastorDb.collection("events").doc("evt_img_1").delete());
+});
+
+
+
 
 
 

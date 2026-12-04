@@ -74,9 +74,11 @@ service cloud.firestore {
     function isValidSubscription(data) {
       return data.uid is string && data.uid.size() > 0 &&
         data.churchId is string && data.churchId.size() > 0 &&
-        data.amountDue is number && data.amountDue >= 0 &&
+        data.amountDue is number && data.amountDue >= 0 && data.amountDue <= 1000000 &&
         data.status in ['PAID', 'PENDING', 'PENDING_VERIFICATION', 'OVERDUE', 'WAIVED'] &&
-        (!('familyId' in data) || data.familyId is string);
+        (!('familyId' in data) || data.familyId is string) &&
+        (!('monthKey' in data) || (data.monthKey is string && data.monthKey.size() <= 16)) &&
+        (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300));
     }
 
     function isSubscriptionFamilyOwner(subData) {
@@ -92,6 +94,27 @@ service cloud.firestore {
       );
     }
 
+    function isValidAttachmentImageUrl(url) {
+      return url is string &&
+        url.size() <= 260000 &&
+        (url == '' ||
+         (url.size() >= 8 && url[0:8] == 'https://') ||
+         (url.size() >= 23 && url[0:23] == 'data:image/jpeg;base64,') ||
+         (url.size() >= 22 && url[0:22] == 'data:image/jpg;base64,') ||
+         (url.size() >= 22 && url[0:22] == 'data:image/png;base64,') ||
+         (url.size() >= 23 && url[0:23] == 'data:image/webp;base64,'));
+    }
+
+    function isValidAnnouncement(data) {
+      return data.churchId is string && data.churchId.size() > 0 &&
+        data.titleEnglish is string && data.titleEnglish.size() > 0 && data.titleEnglish.size() <= 200 &&
+        (!('titleTamil' in data) || (data.titleTamil is string && data.titleTamil.size() <= 200)) &&
+        (!('bodyEnglish' in data) || (data.bodyEnglish is string && data.bodyEnglish.size() <= 5000)) &&
+        (!('bodyTamil' in data) || (data.bodyTamil is string && data.bodyTamil.size() <= 5000)) &&
+        (!('imageUrl' in data) || data.imageUrl == null || isValidAttachmentImageUrl(data.imageUrl)) &&
+        (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0));
+    }
+
     function isValidEvent(data) {
       return data.eventId is string && data.eventId.size() > 0 &&
         data.churchId is string && data.churchId.size() > 0 &&
@@ -100,6 +123,8 @@ service cloud.firestore {
         (!('capacity' in data) || (data.capacity is int && data.capacity > 0 && data.capacity <= 10000)) &&
         (!('registeredCount' in data) || (data.registeredCount is int && data.registeredCount >= 0 && data.registeredCount <= 10000)) &&
         (!('attendeeIds' in data) || (data.attendeeIds is list && data.attendeeIds.size() <= 1000)) &&
+        (!('imageUrl' in data) || data.imageUrl == null || isValidAttachmentImageUrl(data.imageUrl)) &&
+        (!('createdAtMillis' in data) || (data.createdAtMillis is int && data.createdAtMillis >= 0)) &&
         (!('category' in data) || data.category in [
           'SUNDAY_SERVICE',
           'FASTING_PRAYER',
@@ -442,7 +467,11 @@ service cloud.firestore {
     // Announcements
     match /announcements/{announcementId} {
       allow read: if isAuthenticated();
-      allow create, update: if isPastorOrAdmin(request.resource.data.churchId);
+      allow create: if isPastorOrAdmin(request.resource.data.churchId) &&
+                       isValidAnnouncement(request.resource.data);
+      allow update: if isPastorOrAdmin(request.resource.data.churchId) &&
+                       isPastorOrAdmin(resource.data.churchId) &&
+                       isValidAnnouncement(request.resource.data);
       allow delete: if isPastorOrAdmin(resource.data.churchId);
     }
 
@@ -510,6 +539,7 @@ service cloud.firestore {
                           request.resource.data.uid == resource.data.uid &&
                           request.resource.data.churchId == resource.data.churchId &&
                           (!('familyId' in resource.data) || request.resource.data.familyId == resource.data.familyId) &&
+                          request.resource.data.amountDue == resource.data.amountDue &&
                           request.resource.data.status in ['PENDING', 'PENDING_VERIFICATION'] &&
                           (!('amountPaid' in request.resource.data) || request.resource.data.amountPaid == 0))
                        ) && isValidSubscription(request.resource.data);

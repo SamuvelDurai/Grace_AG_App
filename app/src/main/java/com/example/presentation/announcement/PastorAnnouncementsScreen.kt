@@ -46,7 +46,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.model.Announcement
+import com.example.core.util.AttachmentMediaHelper
+import com.example.core.util.FriendlyErrorMessage
 import com.example.data.announcement.AnnouncementRepository
+import com.example.presentation.common.AttachmentImagePreview
+import com.example.presentation.common.StorageCleanupBanner
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.SoftBlueBorder
@@ -61,19 +65,80 @@ import kotlinx.coroutines.launch
 fun PastorAnnouncementsScreen(
   announcementRepository: AnnouncementRepository,
   pastorName: String,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  churchId: String = "church_main"
 ) {
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
-  val announcements by announcementRepository.observeAnnouncements().collectAsState(initial = emptyList())
+  val announcements by announcementRepository.observeAnnouncements(churchId).collectAsState(initial = emptyList())
   var showPublishDialog by remember { mutableStateOf(false) }
   var deletingNotice by remember { mutableStateOf<Announcement?>(null) }
+  var removingImageNotice by remember { mutableStateOf<Announcement?>(null) }
+  var isCleaningImages by remember { mutableStateOf(false) }
 
   if (showPublishDialog) {
     PublishAnnouncementDialog(
       announcementRepository = announcementRepository,
       pastorName = pastorName,
+      churchId = churchId,
       onDismiss = { showPublishDialog = false }
+    )
+  }
+
+  if (removingImageNotice != null) {
+    val target = removingImageNotice!!
+    AlertDialog(
+      onDismissRequest = { removingImageNotice = null },
+      containerColor = SurfaceWhite,
+      title = {
+        Text(
+          text = "Remove Attached Image?",
+          style = MaterialTheme.typography.titleMedium.copy(
+            fontWeight = FontWeight.Bold,
+            color = TextDeepNavy
+          )
+        )
+      },
+      text = {
+        Text(
+          text = "This removes only the image from \"${target.titleEnglish}\" to free storage. The announcement text stays published for believers.",
+          style = MaterialTheme.typography.bodyMedium.copy(color = TextSlate)
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            coroutineScope.launch {
+              val res = announcementRepository.removeAnnouncementImage(target.announcementId)
+              removingImageNotice = null
+              res.onSuccess {
+                Toast.makeText(context, "Announcement image removed.", Toast.LENGTH_SHORT).show()
+              }.onFailure { err ->
+                Toast.makeText(
+                  context,
+                  FriendlyErrorMessage.from(err, "Failed to remove image. Please try again."),
+                  Toast.LENGTH_LONG
+                ).show()
+              }
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = TextWhite),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+          Text("Remove Image", color = TextWhite, fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        OutlinedButton(
+          onClick = { removingImageNotice = null },
+          border = BorderStroke(1.dp, SoftBlueBorder),
+          shape = RoundedCornerShape(10.dp),
+          modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+          Text("Cancel", color = TextDeepNavy, fontWeight = FontWeight.SemiBold)
+        }
+      }
     )
   }
 
@@ -93,7 +158,7 @@ fun PastorAnnouncementsScreen(
       },
       text = {
         Text(
-          text = "Remove \"${target.titleEnglish}\" from believer feeds?",
+          text = "Remove \"${target.titleEnglish}\" and any attached image from believer feeds?",
           style = MaterialTheme.typography.bodyMedium.copy(color = TextSlate)
         )
       },
@@ -106,7 +171,7 @@ fun PastorAnnouncementsScreen(
               res.onFailure { err ->
                 Toast.makeText(
                   context,
-                  com.example.core.util.FriendlyErrorMessage.from(err, "Failed to delete notice. Please try again."),
+                  FriendlyErrorMessage.from(err, "Failed to delete notice. Please try again."),
                   Toast.LENGTH_LONG
                 ).show()
               }
@@ -180,6 +245,39 @@ fun PastorAnnouncementsScreen(
       }
     }
 
+    item {
+      StorageCleanupBanner(
+        sectionLabel = "Announcement",
+        imageUrlsWithCreatedAt = announcements.map { it.imageUrl to it.createdAtMillis },
+        isCleaning = isCleaningImages,
+        onCleanupOldImages = { olderThanDays ->
+          isCleaningImages = true
+          coroutineScope.launch {
+            val res = announcementRepository.cleanupAnnouncementImages(
+              announcements = announcements,
+              olderThanDays = olderThanDays,
+              inlineOnly = true
+            )
+            isCleaningImages = false
+            res.onSuccess { cleared ->
+              val msg = if (cleared == 0) {
+                "No matching uploaded images found to clear."
+              } else {
+                "Cleared $cleared announcement image(s) to free storage."
+              }
+              Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+              Toast.makeText(
+                context,
+                FriendlyErrorMessage.from(err, "Could not clean up images. Please try again."),
+                Toast.LENGTH_LONG
+              ).show()
+            }
+          }
+        }
+      )
+    }
+
     if (announcements.isEmpty()) {
       item {
         Card(
@@ -195,7 +293,7 @@ fun PastorAnnouncementsScreen(
             Text("No announcements published yet", fontWeight = FontWeight.Bold, color = TextDeepNavy)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-              "Tap Publish to send an English & Tamil notice to your congregation.",
+              "Tap Publish to send an English & Tamil notice with optional image to your congregation.",
               color = TextSlate,
               style = MaterialTheme.typography.bodySmall
             )
@@ -249,7 +347,20 @@ fun PastorAnnouncementsScreen(
             }
           }
 
-          Spacer(modifier = Modifier.height(6.dp))
+          if (AttachmentMediaHelper.hasAttachment(ann.imageUrl)) {
+            Spacer(modifier = Modifier.height(10.dp))
+            AttachmentImagePreview(
+              imageUrl = ann.imageUrl,
+              title = ann.titleEnglish,
+              height = 184.dp,
+              showStorageBadge = true,
+              canRemoveImage = true,
+              onRemoveImageClick = { removingImageNotice = ann },
+              testTagPrefix = "ann_${ann.announcementId}"
+            )
+          }
+
+          Spacer(modifier = Modifier.height(10.dp))
 
           Text(
             text = ann.titleEnglish,
@@ -258,7 +369,7 @@ fun PastorAnnouncementsScreen(
               color = TextDeepNavy
             )
           )
-          if (ann.titleTamil.isNotBlank()) {
+          if (ann.titleTamil.isNotBlank() && ann.titleTamil != ann.titleEnglish) {
             Spacer(modifier = Modifier.height(2.dp))
             Text(
               text = ann.titleTamil,
@@ -274,7 +385,7 @@ fun PastorAnnouncementsScreen(
             text = ann.bodyEnglish,
             style = MaterialTheme.typography.bodyMedium.copy(color = TextSlate, lineHeight = 20.sp)
           )
-          if (ann.bodyTamil.isNotBlank()) {
+          if (ann.bodyTamil.isNotBlank() && ann.bodyTamil != ann.bodyEnglish) {
             Spacer(modifier = Modifier.height(6.dp))
             Text(
               text = ann.bodyTamil,

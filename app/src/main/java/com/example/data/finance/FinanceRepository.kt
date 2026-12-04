@@ -2,6 +2,7 @@ package com.example.data.finance
 
 import android.content.Context
 import com.example.core.model.BelieverMember
+import com.example.core.model.FinanceCalendar
 import com.example.core.model.MonthlySubscription
 import com.example.core.model.OfferingCategory
 import com.example.core.model.OfferingTransaction
@@ -36,25 +37,29 @@ class FinanceRepository(private val db: FirebaseFirestore) {
 
   private val auth: FirebaseAuth get() = FirebaseAuth.getInstance()
 
+  private val initialMonthKey = FinanceCalendar.currentMonthKey()
+  private val initialMonthYm = FinanceCalendar.monthYmFromKey(initialMonthKey)
+
   private val defaultSubscriptions = mutableListOf(
     MonthlySubscription(
-      subscriptionId = "sub_fam_local_member_1_2026_11",
+      subscriptionId = "sub_fam_local_member_1_$initialMonthKey",
       uid = "local_member_1",
       familyId = "fam_local_member_1",
       familyName = "David Thomas Family",
       familyMemberCount = 3,
       memberName = "David Thomas",
       membershipId = "GAG-2026-0001",
-      monthYear = currentMonthYearLabel(),
+      monthKey = initialMonthKey,
+      monthYear = FinanceCalendar.monthYearFromKey(initialMonthKey),
       amountDue = 500.0,
       amountPaid = 500.0,
       status = SubscriptionStatus.PAID,
-      dueDate = "10 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}",
+      dueDate = FinanceCalendar.dueDateForMonthKey(initialMonthKey),
       paidDate = "05 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}",
       paidByUid = "local_member_1",
       paidByName = "David Thomas",
       paymentMethod = PaymentMethod.UPI_ONLINE.name,
-      receiptNumber = "REC-SUB-202611-0001"
+      receiptNumber = "REC-SUB-$initialMonthYm-0001"
     )
   )
 
@@ -68,20 +73,18 @@ class FinanceRepository(private val db: FirebaseFirestore) {
       amount = 3500.0,
       paymentMethod = PaymentMethod.UPI_ONLINE,
       status = PaymentTransactionStatus.SUCCESS,
-      transactionDate = "05 Nov 2026",
+      transactionDate = "05 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}",
       note = "Monthly Tithe",
-      receiptNumber = "REC-TITH-202611-0001"
+      receiptNumber = "REC-TITH-$initialMonthYm-0001"
     )
   )
 
   private val _subscriptionsFlow = MutableStateFlow<List<MonthlySubscription>>(defaultSubscriptions.toList())
   private val _offeringsFlow = MutableStateFlow<List<OfferingTransaction>>(defaultOfferings.toList())
 
-  fun currentMonthKey(date: Date = Date()): String =
-    SimpleDateFormat("yyyy_MM", Locale.US).format(date)
+  fun currentMonthKey(date: Date = Date()): String = FinanceCalendar.currentMonthKey(date)
 
-  fun currentMonthYearLabel(date: Date = Date()): String =
-    SimpleDateFormat("MMMM yyyy", Locale.ENGLISH).format(date)
+  fun currentMonthYearLabel(date: Date = Date()): String = FinanceCalendar.currentMonthYearLabel(date)
 
   private fun todayLabel(date: Date = Date()): String =
     SimpleDateFormat("dd MMM yyyy", Locale.ENGLISH).format(date)
@@ -92,21 +95,47 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   fun subscriptionDocId(familyId: String, monthKey: String = currentMonthKey()): String =
     "sub_${sanitizeIdSegment(familyId)}_$monthKey"
 
+  private fun MonthlySubscription.withNormalizedMonth(docId: String = subscriptionId): MonthlySubscription {
+    val cleanId = subscriptionId.ifBlank { docId }
+    val resolvedKey = FinanceCalendar.resolveMonthKey(
+      monthKey = monthKey,
+      monthYear = monthYear,
+      subscriptionId = cleanId
+    )
+    val resolvedLabel = monthYear.trim().ifBlank {
+      if (resolvedKey.isNotBlank()) FinanceCalendar.monthYearFromKey(resolvedKey) else ""
+    }
+    val resolvedDueDate = dueDate.trim().ifBlank {
+      if (resolvedKey.isNotBlank()) FinanceCalendar.dueDateForMonthKey(resolvedKey) else ""
+    }
+    return copy(
+      subscriptionId = cleanId,
+      monthKey = resolvedKey,
+      monthYear = resolvedLabel,
+      dueDate = resolvedDueDate
+    )
+  }
+
+  private fun isCurrentOrNewerMonth(monthKey: String): Boolean {
+    val resolved = monthKey.trim()
+    return resolved.isBlank() || resolved >= currentMonthKey()
+  }
+
   fun observeSubscriptions(churchId: String = "church_main"): Flow<List<MonthlySubscription>> {
     if (auth.currentUser == null) {
-      return _subscriptionsFlow.asStateFlow()
+      return _subscriptionsFlow.map { list ->
+        list.map { it.withNormalizedMonth() }.sortedByDescending { it.resolvedMonthKey() }
+      }
     }
 
     return db.collection("subscriptions")
       .whereEqualTo("churchId", churchId)
-      .limit(250)
+      .limit(500)
       .snapshots()
       .map { snapshot ->
         snapshot.documents.mapNotNull { doc ->
-          doc.toObject(MonthlySubscription::class.java)?.let {
-            if (it.subscriptionId.isBlank()) it.copy(subscriptionId = doc.id) else it
-          }
-        }
+          doc.toObject(MonthlySubscription::class.java)?.withNormalizedMonth(doc.id)
+        }.sortedByDescending { it.resolvedMonthKey() }
       }
       .catch { error ->
         if (error is CancellationException) throw error
@@ -116,25 +145,30 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   }
 
   fun observeUserSubscriptions(uid: String, familyId: String = ""): Flow<List<MonthlySubscription>> {
-    val effectiveFamily = familyId.ifBlank { if (uid.isNotBlank()) "fam_$uid" else "" }
+    val cleanPrefFamily = familyId.trim()
+    val effectiveFamily = cleanPrefFamily.ifBlank { if (uid.isNotBlank()) "fam_$uid" else "" }
 
     if (auth.currentUser == null) {
       return _subscriptionsFlow.map { list ->
         list.filter { sub ->
-          sub.uid == uid || (effectiveFamily.isNotBlank() && sub.familyId == effectiveFamily)
+          if (cleanPrefFamily.isNotBlank()) {
+            sub.familyId == cleanPrefFamily || (sub.familyId.isBlank() && sub.uid == uid)
+          } else {
+            sub.uid == uid || (effectiveFamily.isNotBlank() && sub.familyId == effectiveFamily)
+          }
         }
+          .map { it.withNormalizedMonth() }
+          .sortedByDescending { it.resolvedMonthKey() }
       }
     }
 
     val byUidFlow = db.collection("subscriptions")
       .whereEqualTo("uid", uid)
-      .limit(50)
+      .limit(100)
       .snapshots()
       .map { snapshot ->
         snapshot.documents.mapNotNull { doc ->
-          doc.toObject(MonthlySubscription::class.java)?.let {
-            if (it.subscriptionId.isBlank()) it.copy(subscriptionId = doc.id) else it
-          }
+          doc.toObject(MonthlySubscription::class.java)?.withNormalizedMonth(doc.id)
         }
       }
       .catch { error ->
@@ -144,18 +178,16 @@ class FinanceRepository(private val db: FirebaseFirestore) {
       }
 
     if (effectiveFamily.isBlank()) {
-      return byUidFlow
+      return byUidFlow.map { list -> list.sortedByDescending { it.resolvedMonthKey() } }
     }
 
     val byFamilyFlow = db.collection("subscriptions")
       .whereEqualTo("familyId", effectiveFamily)
-      .limit(50)
+      .limit(100)
       .snapshots()
       .map { snapshot ->
         snapshot.documents.mapNotNull { doc ->
-          doc.toObject(MonthlySubscription::class.java)?.let {
-            if (it.subscriptionId.isBlank()) it.copy(subscriptionId = doc.id) else it
-          }
+          doc.toObject(MonthlySubscription::class.java)?.withNormalizedMonth(doc.id)
         }
       }
       .catch { error ->
@@ -165,7 +197,15 @@ class FinanceRepository(private val db: FirebaseFirestore) {
       }
 
     return combine(byFamilyFlow, byUidFlow) { familyList, uidList ->
-      (familyList + uidList).distinctBy { it.subscriptionId.ifBlank { "${it.familyId}_${it.monthYear}" } }
+      val scopedUidList = if (cleanPrefFamily.isNotBlank()) {
+        // When the believer belongs to a known household, avoid leaking old solo fam_<uid> bills
+        uidList.filter { it.familyId == effectiveFamily || it.familyId.isBlank() }
+      } else {
+        uidList
+      }
+      (familyList + scopedUidList)
+        .distinctBy { it.subscriptionId.ifBlank { "${it.familyId}_${it.resolvedMonthKey()}" } }
+        .sortedByDescending { it.resolvedMonthKey() }
     }
   }
 
@@ -176,9 +216,17 @@ class FinanceRepository(private val db: FirebaseFirestore) {
 
     return db.collection("offerings")
       .whereEqualTo("churchId", churchId)
-      .limit(50)
+      .limit(250)
       .snapshots()
-      .map { snapshot -> snapshot.toObjects(OfferingTransaction::class.java) }
+      .map { snapshot ->
+        snapshot.documents
+          .sortedByDescending { doc -> doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L }
+          .mapNotNull { doc ->
+            doc.toObject(OfferingTransaction::class.java)?.let {
+              if (it.transactionId.isBlank()) it.copy(transactionId = doc.id) else it
+            }
+          }
+      }
       .catch { error ->
         if (error is CancellationException) throw error
         handleFirestoreError(error, OperationType.LIST, "offerings")
@@ -193,9 +241,17 @@ class FinanceRepository(private val db: FirebaseFirestore) {
 
     return db.collection("offerings")
       .whereEqualTo("uid", uid)
-      .limit(50)
+      .limit(100)
       .snapshots()
-      .map { snapshot -> snapshot.toObjects(OfferingTransaction::class.java) }
+      .map { snapshot ->
+        snapshot.documents
+          .sortedByDescending { doc -> doc.getTimestamp("createdAt")?.toDate()?.time ?: 0L }
+          .mapNotNull { doc ->
+            doc.toObject(OfferingTransaction::class.java)?.let {
+              if (it.transactionId.isBlank()) it.copy(transactionId = doc.id) else it
+            }
+          }
+      }
       .catch { error ->
         if (error is CancellationException) throw error
         handleFirestoreError(error, OperationType.LIST, "offerings?uid=$uid")
@@ -206,7 +262,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   /**
    * Generates at most ONE monthly subscription bill per family (grouped by effectiveFamilyId),
    * never per individual family member.
-   * Returns the number of newly created family bills for the current month.
+   * Returns the number of newly created family bills for the specified month.
    */
   suspend fun generateMonthlyFamilySubscriptions(
     members: List<BelieverMember>,
@@ -215,6 +271,11 @@ class FinanceRepository(private val db: FirebaseFirestore) {
     monthKey: String = currentMonthKey(),
     monthYear: String = currentMonthYearLabel()
   ): Result<Int> = runCatching {
+    val cleanAmountDue = amountDue.coerceIn(0.0, FinanceCalendar.MAX_DUES_AMOUNT)
+    val resolvedMonthKey = FinanceCalendar.resolveMonthKey(monthKey = monthKey, monthYear = monthYear)
+      .ifBlank { currentMonthKey() }
+    val resolvedMonthYear = monthYear.trim().ifBlank { FinanceCalendar.monthYearFromKey(resolvedMonthKey) }
+
     val activeMembers = members.filter {
       it.membershipStatus != "REJECTED" && it.membershipStatus != "SUSPENDED"
     }
@@ -249,7 +310,8 @@ class FinanceRepository(private val db: FirebaseFirestore) {
       }
       resolvedFam?.familyId?.ifBlank { null } ?: member.effectiveFamilyId()
     }
-    val dueText = "10 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}"
+    val dueText = FinanceCalendar.dueDateForMonthKey(resolvedMonthKey)
+    val initialStatus = if (cleanAmountDue <= 0.0) SubscriptionStatus.WAIVED else SubscriptionStatus.PENDING
     var createdCount = 0
 
     for ((familyId, familyAccounts) in families) {
@@ -263,12 +325,13 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         famDoc?.totalHouseholdCount() ?: 0,
         head.totalFamilyMembersCount()
       )
-      val docId = subscriptionDocId(familyId, monthKey)
+      val docId = subscriptionDocId(familyId, resolvedMonthKey)
       val famName = famDoc?.resolvedFamilyName()?.ifBlank { null } ?: head.effectiveFamilyName()
 
       if (auth.currentUser == null) {
         val existsInMem = defaultSubscriptions.any {
-          it.subscriptionId == docId || (it.familyId == familyId && it.monthYear == monthYear)
+          it.subscriptionId == docId ||
+            (it.familyId == familyId && (it.resolvedMonthKey() == resolvedMonthKey || it.monthYear == resolvedMonthYear))
         }
         if (!existsInMem) {
           defaultSubscriptions.add(
@@ -282,10 +345,11 @@ class FinanceRepository(private val db: FirebaseFirestore) {
               familyMemberCount = totalPersons,
               memberName = head.fullName,
               membershipId = head.membershipId,
-              monthYear = monthYear,
-              amountDue = amountDue,
+              monthKey = resolvedMonthKey,
+              monthYear = resolvedMonthYear,
+              amountDue = cleanAmountDue,
               amountPaid = 0.0,
-              status = SubscriptionStatus.PENDING,
+              status = initialStatus,
               dueDate = dueText
             )
           )
@@ -306,10 +370,11 @@ class FinanceRepository(private val db: FirebaseFirestore) {
           "familyMemberCount" to totalPersons,
           "memberName" to head.fullName,
           "membershipId" to head.membershipId,
-          "monthYear" to monthYear,
-          "amountDue" to amountDue,
+          "monthKey" to resolvedMonthKey,
+          "monthYear" to resolvedMonthYear,
+          "amountDue" to cleanAmountDue,
           "amountPaid" to 0.0,
-          "status" to SubscriptionStatus.PENDING.name,
+          "status" to initialStatus.name,
           "dueDate" to dueText,
           "paidDate" to "",
           "paidByUid" to "",
@@ -317,6 +382,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
           "paymentMethod" to "",
           "transactionReference" to "",
           "receiptNumber" to "",
+          "rejectionReason" to "",
           "createdAt" to FieldValue.serverTimestamp(),
           "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -326,10 +392,10 @@ class FinanceRepository(private val db: FirebaseFirestore) {
           runCatching {
             FamilyRepository(db).updateSharedSubscriptionStatus(
               familyId = familyId,
-              status = SubscriptionStatus.PENDING,
+              status = initialStatus,
               subscriptionId = docId,
-              monthYear = monthYear,
-              monthlyDuesAmount = amountDue
+              monthYear = resolvedMonthYear,
+              monthlyDuesAmount = cleanAmountDue
             )
           }
         } catch (e: CancellationException) {
@@ -349,7 +415,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
 
   /**
    * Believer submits payment proof (UTR/Transaction Reference or Cash handover request)
-   * for their household's single monthly subscription.
+   * for their household's monthly subscription for [targetMonthKey]/[targetMonthYear].
    * Status becomes PENDING_VERIFICATION until a Pastor or Super Admin verifies the payment.
    */
   suspend fun submitFamilySubscriptionPayment(
@@ -363,8 +429,12 @@ class FinanceRepository(private val db: FirebaseFirestore) {
     amountDue: Double,
     paymentMethod: PaymentMethod = PaymentMethod.UPI_ONLINE,
     transactionReference: String = "",
-    churchId: String = "church_main"
+    churchId: String = "church_main",
+    targetMonthKey: String = "",
+    targetMonthYear: String = ""
   ): Result<MonthlySubscription> = runCatching {
+    require(amountDue > 0.0) { "No dues are payable for this month." }
+    require(amountDue <= FinanceCalendar.MAX_DUES_AMOUNT) { "Dues amount exceeds the allowed maximum limit." }
     val cleanRef = transactionReference.trim()
     if (paymentMethod != PaymentMethod.CASH_OFFLINE) {
       require(cleanRef.length >= 6) {
@@ -374,12 +444,23 @@ class FinanceRepository(private val db: FirebaseFirestore) {
 
     val effectiveUid = auth.currentUser?.uid ?: payerUid
     val effectiveFamilyId = familyId.ifBlank { "fam_$effectiveUid" }
-    val monthKey = currentMonthKey()
-    val monthYear = currentMonthYearLabel()
+    val resolvedMonthKey = FinanceCalendar.resolveMonthKey(
+      monthKey = targetMonthKey,
+      monthYear = targetMonthYear,
+      subscriptionId = existingSubscriptionId.orEmpty()
+    ).ifBlank { currentMonthKey() }
+    val resolvedMonthYear = targetMonthYear.trim().ifBlank {
+      FinanceCalendar.monthYearFromKey(resolvedMonthKey)
+    }
     val docId = existingSubscriptionId?.takeIf { it.isNotBlank() }
-      ?: subscriptionDocId(effectiveFamilyId, monthKey)
-    val submissionRef = ChurchIdGenerator.nextSubscriptionRequestId(db, churchId)
+      ?: subscriptionDocId(effectiveFamilyId, resolvedMonthKey)
+    val submissionRef = ChurchIdGenerator.nextSubscriptionRequestId(
+      db = db,
+      churchId = churchId,
+      monthYm = FinanceCalendar.monthYmFromKey(resolvedMonthKey)
+    )
     val today = todayLabel()
+    val dueText = FinanceCalendar.dueDateForMonthKey(resolvedMonthKey)
 
     if (auth.currentUser != null) {
       val docRef = db.collection("subscriptions").document(docId)
@@ -393,13 +474,15 @@ class FinanceRepository(private val db: FirebaseFirestore) {
       }
 
       if (snap.exists()) {
-        val existing = snap.toObject(MonthlySubscription::class.java)
+        val existing = snap.toObject(MonthlySubscription::class.java)?.withNormalizedMonth(docId)
           ?: throw IllegalStateException("Subscription not found")
-        if (existing.status == SubscriptionStatus.PAID) {
+        if (existing.status == SubscriptionStatus.PAID || existing.status == SubscriptionStatus.WAIVED) {
           return@runCatching existing
         }
 
         val updated = existing.copy(
+          monthKey = existing.resolvedMonthKey().ifBlank { resolvedMonthKey },
+          monthYear = existing.resolvedMonthYear().ifBlank { resolvedMonthYear },
           amountPaid = 0.0,
           status = SubscriptionStatus.PENDING_VERIFICATION,
           paidDate = today,
@@ -407,12 +490,15 @@ class FinanceRepository(private val db: FirebaseFirestore) {
           paidByName = payerName.ifBlank { existing.memberName },
           paymentMethod = paymentMethod.name,
           transactionReference = cleanRef.ifBlank { "CASH_AT_OFFICE" },
-          receiptNumber = existing.receiptNumber.ifBlank { submissionRef }
+          receiptNumber = existing.receiptNumber.ifBlank { submissionRef },
+          rejectionReason = ""
         )
 
         try {
           docRef.update(
             mapOf(
+              "monthKey" to updated.monthKey,
+              "monthYear" to updated.monthYear,
               "amountPaid" to 0.0,
               "status" to SubscriptionStatus.PENDING_VERIFICATION.name,
               "paidDate" to today,
@@ -421,6 +507,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
               "paymentMethod" to updated.paymentMethod,
               "transactionReference" to updated.transactionReference,
               "receiptNumber" to updated.receiptNumber,
+              "rejectionReason" to "",
               "updatedAt" to FieldValue.serverTimestamp()
             )
           ).await()
@@ -454,17 +541,19 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         familyMemberCount = familyMemberCount.coerceAtLeast(1),
         memberName = payerName,
         membershipId = membershipId,
-        monthYear = monthYear,
+        monthKey = resolvedMonthKey,
+        monthYear = resolvedMonthYear,
         amountDue = amountDue,
         amountPaid = 0.0,
         status = SubscriptionStatus.PENDING_VERIFICATION,
-        dueDate = "10 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}",
+        dueDate = dueText,
         paidDate = today,
         paidByUid = effectiveUid,
         paidByName = payerName,
         paymentMethod = paymentMethod.name,
         transactionReference = cleanRef.ifBlank { "CASH_AT_OFFICE" },
-        receiptNumber = submissionRef
+        receiptNumber = submissionRef,
+        rejectionReason = ""
       )
       val payload = hashMapOf<String, Any?>(
         "subscriptionId" to sub.subscriptionId,
@@ -475,6 +564,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         "familyMemberCount" to sub.familyMemberCount,
         "memberName" to sub.memberName,
         "membershipId" to sub.membershipId,
+        "monthKey" to sub.monthKey,
         "monthYear" to sub.monthYear,
         "amountDue" to sub.amountDue,
         "amountPaid" to 0.0,
@@ -486,6 +576,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         "paymentMethod" to sub.paymentMethod,
         "transactionReference" to sub.transactionReference,
         "receiptNumber" to sub.receiptNumber,
+        "rejectionReason" to "",
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
       )
@@ -496,7 +587,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
             familyId = effectiveFamilyId,
             status = SubscriptionStatus.PENDING_VERIFICATION,
             subscriptionId = docId,
-            monthYear = monthYear,
+            monthYear = resolvedMonthYear,
             paidDate = today,
             paidByUid = effectiveUid,
             paidByName = payerName,
@@ -513,12 +604,17 @@ class FinanceRepository(private val db: FirebaseFirestore) {
     }
 
     val existingIdx = defaultSubscriptions.indexOfFirst {
-      it.subscriptionId == docId || (it.familyId == effectiveFamilyId && it.monthYear == monthYear)
+      it.subscriptionId == docId ||
+        (it.familyId == effectiveFamilyId && (it.resolvedMonthKey() == resolvedMonthKey || it.monthYear == resolvedMonthYear))
     }
     if (existingIdx >= 0) {
       val existing = defaultSubscriptions[existingIdx]
-      if (existing.status == SubscriptionStatus.PAID) return@runCatching existing
+      if (existing.status == SubscriptionStatus.PAID || existing.status == SubscriptionStatus.WAIVED) {
+        return@runCatching existing
+      }
       val updated = existing.copy(
+        monthKey = existing.resolvedMonthKey().ifBlank { resolvedMonthKey },
+        monthYear = existing.resolvedMonthYear().ifBlank { resolvedMonthYear },
         amountPaid = 0.0,
         status = SubscriptionStatus.PENDING_VERIFICATION,
         paidDate = today,
@@ -526,7 +622,8 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         paidByName = payerName,
         paymentMethod = paymentMethod.name,
         transactionReference = cleanRef.ifBlank { "CASH_AT_OFFICE" },
-        receiptNumber = submissionRef
+        receiptNumber = submissionRef,
+        rejectionReason = ""
       )
       defaultSubscriptions[existingIdx] = updated
       _subscriptionsFlow.value = defaultSubscriptions.toList()
@@ -542,17 +639,19 @@ class FinanceRepository(private val db: FirebaseFirestore) {
       familyMemberCount = familyMemberCount.coerceAtLeast(1),
       memberName = payerName,
       membershipId = membershipId,
-      monthYear = monthYear,
+      monthKey = resolvedMonthKey,
+      monthYear = resolvedMonthYear,
       amountDue = amountDue,
       amountPaid = 0.0,
       status = SubscriptionStatus.PENDING_VERIFICATION,
-      dueDate = "10 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}",
+      dueDate = dueText,
       paidDate = today,
       paidByUid = effectiveUid,
       paidByName = payerName,
       paymentMethod = paymentMethod.name,
       transactionReference = cleanRef.ifBlank { "CASH_AT_OFFICE" },
-      receiptNumber = submissionRef
+      receiptNumber = submissionRef,
+      rejectionReason = ""
     )
     defaultSubscriptions.add(0, created)
     _subscriptionsFlow.value = defaultSubscriptions.toList()
@@ -582,14 +681,18 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         throw e
       }
 
-      val existing = snap.toObject(MonthlySubscription::class.java)
+      val existing = snap.toObject(MonthlySubscription::class.java)?.withNormalizedMonth(subscriptionId)
         ?: throw IllegalStateException("Subscription not found")
 
       if (existing.status == SubscriptionStatus.PAID) {
         return@runCatching existing
       }
 
-      val receipt = ChurchIdGenerator.nextSubscriptionReceiptId(db, existing.churchId.ifBlank { "church_main" })
+      val receipt = ChurchIdGenerator.nextSubscriptionReceiptId(
+        db = db,
+        churchId = existing.churchId.ifBlank { "church_main" },
+        monthYm = FinanceCalendar.monthYmFromKey(existing.resolvedMonthKey())
+      )
       val payerDisplay = existing.paidByName.ifBlank { paidByName.ifBlank { existing.memberName } }
       val resolvedMethod = existing.paymentMethod.ifBlank { paymentMethod }
       val resolvedPaidByUid = existing.paidByUid.ifBlank { paidByUid.ifBlank { auth.currentUser?.uid ?: existing.uid } }
@@ -600,12 +703,15 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         paidByUid = resolvedPaidByUid,
         paidByName = payerDisplay,
         paymentMethod = resolvedMethod,
-        receiptNumber = receipt
+        receiptNumber = receipt,
+        rejectionReason = ""
       )
 
       try {
         docRef.update(
           mapOf(
+            "monthKey" to updated.monthKey,
+            "monthYear" to updated.monthYear,
             "amountPaid" to updated.amountPaid,
             "status" to SubscriptionStatus.PAID.name,
             "paidDate" to today,
@@ -613,6 +719,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
             "paidByName" to payerDisplay,
             "paymentMethod" to resolvedMethod,
             "receiptNumber" to receipt,
+            "rejectionReason" to "",
             "updatedAt" to FieldValue.serverTimestamp()
           )
         ).await()
@@ -622,7 +729,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
               familyId = updated.familyId,
               status = SubscriptionStatus.PAID,
               subscriptionId = updated.subscriptionId,
-              monthYear = updated.monthYear,
+              monthYear = updated.resolvedMonthYear(),
               paidDate = today,
               paidByUid = updated.paidByUid,
               paidByName = payerDisplay,
@@ -642,11 +749,15 @@ class FinanceRepository(private val db: FirebaseFirestore) {
 
     val idx = defaultSubscriptions.indexOfFirst { it.subscriptionId == subscriptionId }
     if (idx != -1) {
-      val existing = defaultSubscriptions[idx]
+      val existing = defaultSubscriptions[idx].withNormalizedMonth()
       if (existing.status == SubscriptionStatus.PAID) {
         return@runCatching existing
       }
-      val receipt = ChurchIdGenerator.nextSubscriptionReceiptId(db, existing.churchId.ifBlank { "church_main" })
+      val receipt = ChurchIdGenerator.nextSubscriptionReceiptId(
+        db = db,
+        churchId = existing.churchId.ifBlank { "church_main" },
+        monthYm = FinanceCalendar.monthYmFromKey(existing.resolvedMonthKey())
+      )
       val payerDisplay = existing.paidByName.ifBlank { paidByName.ifBlank { existing.memberName } }
       val updated = existing.copy(
         amountPaid = existing.amountDue,
@@ -655,7 +766,8 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         paidByUid = existing.paidByUid.ifBlank { paidByUid.ifBlank { existing.uid } },
         paidByName = payerDisplay,
         paymentMethod = existing.paymentMethod.ifBlank { paymentMethod },
-        receiptNumber = receipt
+        receiptNumber = receipt,
+        rejectionReason = ""
       )
       defaultSubscriptions[idx] = updated
       _subscriptionsFlow.value = defaultSubscriptions.toList()
@@ -668,11 +780,15 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   /**
    * Pastor or Super Admin rejects an unverified payment claim and returns the bill to PENDING.
    */
-  suspend fun rejectSubscriptionPayment(subscriptionId: String): Result<MonthlySubscription> = runCatching {
+  suspend fun rejectSubscriptionPayment(
+    subscriptionId: String,
+    reason: String = "Payment could not be verified. Please verify your UTR / reference ID and resubmit."
+  ): Result<MonthlySubscription> = runCatching {
+    val cleanReason = reason.trim().take(240)
     if (auth.currentUser != null) {
       val docRef = db.collection("subscriptions").document(subscriptionId)
       val snap = docRef.get().await()
-      val existing = snap.toObject(MonthlySubscription::class.java)
+      val existing = snap.toObject(MonthlySubscription::class.java)?.withNormalizedMonth(subscriptionId)
         ?: throw IllegalStateException("Subscription not found")
       val updated = existing.copy(
         amountPaid = 0.0,
@@ -682,7 +798,8 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         paidByName = "",
         paymentMethod = "",
         transactionReference = "",
-        receiptNumber = ""
+        receiptNumber = "",
+        rejectionReason = cleanReason
       )
       docRef.update(
         mapOf(
@@ -694,6 +811,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
           "paymentMethod" to "",
           "transactionReference" to "",
           "receiptNumber" to "",
+          "rejectionReason" to cleanReason,
           "updatedAt" to FieldValue.serverTimestamp()
         )
       ).await()
@@ -703,7 +821,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
             familyId = updated.familyId,
             status = SubscriptionStatus.PENDING,
             subscriptionId = updated.subscriptionId,
-            monthYear = updated.monthYear,
+            monthYear = updated.resolvedMonthYear(),
             monthlyDuesAmount = updated.amountDue
           )
         }
@@ -713,7 +831,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
 
     val idx = defaultSubscriptions.indexOfFirst { it.subscriptionId == subscriptionId }
     if (idx != -1) {
-      val updated = defaultSubscriptions[idx].copy(
+      val updated = defaultSubscriptions[idx].withNormalizedMonth().copy(
         amountPaid = 0.0,
         status = SubscriptionStatus.PENDING,
         paidDate = "",
@@ -721,7 +839,78 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         paidByName = "",
         paymentMethod = "",
         transactionReference = "",
-        receiptNumber = ""
+        receiptNumber = "",
+        rejectionReason = cleanReason
+      )
+      defaultSubscriptions[idx] = updated
+      _subscriptionsFlow.value = defaultSubscriptions.toList()
+      updated
+    } else {
+      throw IllegalStateException("Subscription not found")
+    }
+  }
+
+  /**
+   * Pastor or Super Admin waives a household's monthly due (e.g. hardship / pastoral exemption).
+   */
+  suspend fun waiveSubscription(
+    subscriptionId: String,
+    note: String = "Waived by church office"
+  ): Result<MonthlySubscription> = runCatching {
+    val cleanNote = note.trim().ifBlank { "Waived by church office" }.take(120)
+    val today = todayLabel()
+    if (auth.currentUser != null) {
+      val docRef = db.collection("subscriptions").document(subscriptionId)
+      val snap = docRef.get().await()
+      val existing = snap.toObject(MonthlySubscription::class.java)?.withNormalizedMonth(subscriptionId)
+        ?: throw IllegalStateException("Subscription not found")
+      if (existing.status == SubscriptionStatus.PAID) {
+        return@runCatching existing
+      }
+      val updated = existing.copy(
+        amountPaid = 0.0,
+        status = SubscriptionStatus.WAIVED,
+        paidDate = today,
+        paidByName = cleanNote,
+        paymentMethod = "WAIVED",
+        rejectionReason = ""
+      )
+      docRef.update(
+        mapOf(
+          "amountPaid" to 0.0,
+          "status" to SubscriptionStatus.WAIVED.name,
+          "paidDate" to today,
+          "paidByName" to cleanNote,
+          "paymentMethod" to "WAIVED",
+          "rejectionReason" to "",
+          "updatedAt" to FieldValue.serverTimestamp()
+        )
+      ).await()
+      if (updated.familyId.isNotBlank()) {
+        runCatching {
+          FamilyRepository(db).updateSharedSubscriptionStatus(
+            familyId = updated.familyId,
+            status = SubscriptionStatus.WAIVED,
+            subscriptionId = updated.subscriptionId,
+            monthYear = updated.resolvedMonthYear(),
+            monthlyDuesAmount = updated.amountDue
+          )
+        }
+      }
+      return@runCatching updated
+    }
+
+    val idx = defaultSubscriptions.indexOfFirst { it.subscriptionId == subscriptionId }
+    if (idx != -1) {
+      val existing = defaultSubscriptions[idx].withNormalizedMonth()
+      if (existing.status == SubscriptionStatus.PAID) return@runCatching existing
+      val updated = existing.copy(
+        amountPaid = 0.0,
+        status = SubscriptionStatus.WAIVED,
+        paidDate = today,
+        paidByName = cleanNote,
+        paymentMethod = "WAIVED",
+        rejectionReason = ""
       )
       defaultSubscriptions[idx] = updated
       _subscriptionsFlow.value = defaultSubscriptions.toList()
@@ -747,6 +936,9 @@ class FinanceRepository(private val db: FirebaseFirestore) {
     churchId: String = "church_main"
   ): Result<OfferingTransaction> = runCatching {
     require(amount > 0.0) { "Offering amount must be greater than zero." }
+    require(amount <= FinanceCalendar.MAX_OFFERING_AMOUNT) {
+      "Maximum single offering amount is ₹1,00,00,000."
+    }
     val cleanRef = transactionReference.trim()
     if (paymentMethod != PaymentMethod.CASH_OFFLINE) {
       require(cleanRef.length >= 6) {
@@ -767,7 +959,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
       paymentMethod = paymentMethod,
       status = PaymentTransactionStatus.PENDING,
       transactionDate = todayLabel(),
-      note = note,
+      note = note.trim(),
       transactionReference = cleanRef.ifBlank { "CASH_AT_OFFICE" },
       receiptNumber = trackingId
     )
@@ -787,7 +979,7 @@ class FinanceRepository(private val db: FirebaseFirestore) {
         "paymentMethod" to paymentMethod.name,
         "status" to PaymentTransactionStatus.PENDING.name,
         "transactionDate" to tx.transactionDate,
-        "note" to note,
+        "note" to tx.note,
         "transactionReference" to tx.transactionReference,
         "receiptNumber" to trackingId,
         "createdAt" to FieldValue.serverTimestamp()

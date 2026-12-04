@@ -900,8 +900,239 @@ tr:hover td { background: #fcfbf8; }
     bottom: 0;
     transform: translateX(-100%);
     transition: transform 0.2s ease;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
   .sidebar.open { transform: translateX(0); }
-  .topbar { padding: 14px 16px; }
-  .page-content { padding: 18px 16px 40px; }
+  .topbar {
+    padding: calc(12px + env(safe-area-inset-top, 0px)) 16px 12px;
+  }
+  .page-content {
+    padding: 16px 14px calc(36px + env(safe-area-inset-bottom, 0px));
+  }
+  body.believer-mode .page-content {
+    padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
+  }
+  /* Prevent iOS Safari auto-zoom when tapping form inputs */
+  .field input,
+  .field select,
+  .field textarea,
+  .search-input {
+    font-size: 16px;
+  }
+  .toast-root {
+    left: 14px;
+    right: 14px;
+    bottom: calc(80px + env(safe-area-inset-bottom, 0px));
+  }
+  .toast { max-width: none; }
 }
+
+/* iPhone & Believer Mobile App Experience */
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+.auth-screen {
+  padding-top: calc(24px + env(safe-area-inset-top, 0px));
+  padding-bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+}
+
+.btn-link {
+  border: 0;
+  background: transparent;
+  color: var(--navy-800);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  cursor: pointer;
+  padding: 6px 10px;
+  text-decoration: underline;
+}
+
+.believer-shell-card {
+  max-width: 540px;
+  margin: 0 auto;
+}
+
+.believer-page {
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.believer-welcome-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.believer-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+
+.quick-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 12px 6px;
+  min-height: 76px;
+  background: var(--white);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-sm);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--navy-950);
+  cursor: pointer;
+}
+
+.quick-tile:active {
+  transform: scale(0.97);
+  background: var(--ivory-50);
+}
+
+.quick-icon {
+  font-size: 20px;
+  line-height: 1;
+}
+
+.ios-install-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border: 1px solid #f59e0b;
+}
+
+.believer-celeb-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--ivory-50);
+  border: 1px solid var(--border);
+}
+
+.believer-list-item {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: var(--ivory-50);
+  border: 1px solid var(--border);
+}
+
+.kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.believer-poster-wrap {
+  position: relative;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #0f172a;
+  cursor: zoom-in;
+}
+
+.believer-poster-wrap img {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  object-fit: cover;
+}
+
+.poster-zoom-pill {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  background: rgba(15, 27, 45, 0.82);
+  color: var(--white);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 999px;
+}
+
+.id-card-box {
+  background: linear-gradient(135deg, var(--navy-950) 0%, #1e3a5f 60%, #142a47 100%);
+  color: var(--white);
+  border-radius: var(--radius-lg);
+  padding: 20px;
+  box-shadow: var(--shadow-md);
+  border: 1px solid rgba(200, 155, 60, 0.35);
+}
+
+.id-card-meta {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 12.5px;
+}
+
+/* Native-feeling iPhone Bottom Tab Bar */
+.bottom-nav {
+  display: none;
+}
+
+@media (max-width: 960px) {
+  body.believer-mode .bottom-nav:not(.hidden) {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 40;
+    display: grid;
+    grid-template-columns: repeat(5, 1fr);
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border-top: 1px solid var(--border);
+    padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -4px 16px rgba(15, 27, 45, 0.08);
+  }
+}
+
+.bottom-nav-item {
+  border: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 48px;
+  border-radius: 10px;
+  font-family: inherit;
+  color: var(--ink-500);
+  cursor: pointer;
+}
+
+.bottom-nav-item .bnav-icon {
+  font-size: 19px;
+  line-height: 1.1;
+}
+
+.bottom-nav-item .bnav-label {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.bottom-nav-item.active {
+  color: var(--navy-950);
+  background: var(--ivory-100);
+}
+

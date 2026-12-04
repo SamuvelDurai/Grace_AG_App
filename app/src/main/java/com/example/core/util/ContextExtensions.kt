@@ -41,6 +41,14 @@ fun Context.launchUpiPayment(
     Toast.makeText(this, "Church UPI ID is not configured yet.", Toast.LENGTH_SHORT).show()
     return
   }
+  if (!cleanUpi.contains("@") || cleanUpi.contains(" ")) {
+    Toast.makeText(this, "Church UPI ID format looks invalid. Please pay via Bank / Cash or contact church office.", Toast.LENGTH_LONG).show()
+    return
+  }
+  if (amountInr <= 0.0) {
+    Toast.makeText(this, "Enter a valid payment amount greater than ₹0.", Toast.LENGTH_SHORT).show()
+    return
+  }
   val uri = Uri.Builder()
     .scheme("upi")
     .authority("pay")

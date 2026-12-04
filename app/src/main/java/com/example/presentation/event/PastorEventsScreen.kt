@@ -63,8 +63,12 @@ import androidx.compose.ui.unit.sp
 import com.example.core.localization.LanguageManager
 import com.example.core.model.ChurchEvent
 import com.example.core.model.EventCategory
+import com.example.core.util.AttachmentMediaHelper
+import com.example.core.util.FriendlyErrorMessage
 import com.example.data.event.ChurchEventRepository
 import com.example.data.member.MemberRepository
+import com.example.presentation.common.AttachmentImagePreview
+import com.example.presentation.common.StorageCleanupBanner
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.CleanBackground
 import com.example.ui.theme.ErrorRed
@@ -83,11 +87,12 @@ fun PastorEventsScreen(
   churchEventRepository: ChurchEventRepository,
   memberRepository: MemberRepository,
   currentLanguage: String,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  churchId: String = "church_main"
 ) {
   val context = LocalContext.current
   val coroutineScope = rememberCoroutineScope()
-  val events by churchEventRepository.observeEvents().collectAsState(initial = emptyList())
+  val events by churchEventRepository.observeEvents(churchId).collectAsState(initial = emptyList())
   val isTamil = currentLanguage == LanguageManager.LANG_TAMIL
 
   var selectedTab by remember { mutableIntStateOf(0) }
@@ -95,15 +100,77 @@ fun PastorEventsScreen(
   var editingEvent by remember { mutableStateOf<ChurchEvent?>(null) }
   var managingAttendeesEvent by remember { mutableStateOf<ChurchEvent?>(null) }
   var deletingEvent by remember { mutableStateOf<ChurchEvent?>(null) }
+  var removingImageEvent by remember { mutableStateOf<ChurchEvent?>(null) }
+  var isCleaningImages by remember { mutableStateOf(false) }
 
   if (showCreateDialog || editingEvent != null) {
     CreateOrEditEventDialog(
       existingEvent = editingEvent,
       isTamil = isTamil,
       churchEventRepository = churchEventRepository,
+      churchId = churchId,
       onDismiss = {
         showCreateDialog = false
         editingEvent = null
+      }
+    )
+  }
+
+  if (removingImageEvent != null) {
+    val target = removingImageEvent!!
+    AlertDialog(
+      onDismissRequest = { removingImageEvent = null },
+      containerColor = SurfaceWhite,
+      title = {
+        Text(
+          text = if (isTamil) "நிகழ்வு படத்தை நீக்கவா?" else "Remove Event Image?",
+          style = MaterialTheme.typography.titleMedium.copy(
+            fontWeight = FontWeight.Bold,
+            color = TextDeepNavy
+          )
+        )
+      },
+      text = {
+        Text(
+          text = if (isTamil) {
+            "\"${target.titleTamil.ifBlank { target.titleEnglish }}\" நிகழ்வின் படத்தை மட்டும் நீக்கவா? நிகழ்வு மற்றும் முன்பதிவுகள் பாதுகாப்பாக இருக்கும்."
+          } else {
+            "Remove only the attached flyer from \"${target.titleEnglish}\" to free storage? Event details and RSVPs will stay intact."
+          },
+          style = MaterialTheme.typography.bodyMedium.copy(color = TextSlate)
+        )
+      },
+      confirmButton = {
+        Button(
+          onClick = {
+            coroutineScope.launch {
+              val res = churchEventRepository.removeEventImage(target.eventId)
+              removingImageEvent = null
+              res.onSuccess {
+                Toast.makeText(context, "Event image removed.", Toast.LENGTH_SHORT).show()
+              }.onFailure { err ->
+                Toast.makeText(
+                  context,
+                  FriendlyErrorMessage.from(err, "Failed to remove event image. Please try again."),
+                  Toast.LENGTH_LONG
+                ).show()
+              }
+            }
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = TextWhite),
+          shape = RoundedCornerShape(10.dp)
+        ) {
+          Text(if (isTamil) "படத்தை நீக்கு" else "Remove Image", color = TextWhite, fontWeight = FontWeight.Bold)
+        }
+      },
+      dismissButton = {
+        OutlinedButton(
+          onClick = { removingImageEvent = null },
+          border = BorderStroke(1.dp, SoftBlueBorder),
+          shape = RoundedCornerShape(10.dp)
+        ) {
+          Text(if (isTamil) "ரத்து" else "Cancel", color = TextDeepNavy, fontWeight = FontWeight.SemiBold)
+        }
       }
     )
   }
@@ -289,6 +356,39 @@ fun PastorEventsScreen(
       }
     }
 
+    item {
+      StorageCleanupBanner(
+        sectionLabel = "Event",
+        imageUrlsWithCreatedAt = events.map { it.imageUrl to it.createdAtMillis },
+        isCleaning = isCleaningImages,
+        onCleanupOldImages = { olderThanDays ->
+          isCleaningImages = true
+          coroutineScope.launch {
+            val res = churchEventRepository.cleanupEventImages(
+              events = events,
+              olderThanDays = olderThanDays,
+              inlineOnly = true
+            )
+            isCleaningImages = false
+            res.onSuccess { cleared ->
+              val msg = if (cleared == 0) {
+                "No matching uploaded event images found to clear."
+              } else {
+                "Cleared $cleared event image(s) to free storage."
+              }
+              Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+              Toast.makeText(
+                context,
+                FriendlyErrorMessage.from(err, "Could not clean up event images. Please try again."),
+                Toast.LENGTH_LONG
+              ).show()
+            }
+          }
+        }
+      )
+    }
+
     // Category Tabs
     item {
       Surface(
@@ -421,6 +521,19 @@ fun PastorEventsScreen(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
               )
             }
+          }
+
+          if (AttachmentMediaHelper.hasAttachment(event.imageUrl)) {
+            Spacer(modifier = Modifier.height(10.dp))
+            AttachmentImagePreview(
+              imageUrl = event.imageUrl,
+              title = if (isTamil && event.titleTamil.isNotBlank()) event.titleTamil else event.titleEnglish,
+              height = 184.dp,
+              showStorageBadge = true,
+              canRemoveImage = true,
+              onRemoveImageClick = { removingImageEvent = event },
+              testTagPrefix = "pastor_event_${event.eventId}"
+            )
           }
 
           Spacer(modifier = Modifier.height(10.dp))

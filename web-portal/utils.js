@@ -259,6 +259,12 @@ export function friendlyErrorMessage(err, fallback = "Something went wrong. Plea
   if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
     return "Sign-in was cancelled.";
   }
+  if (code === "auth/email-already-in-use") {
+    return "An account with this email already exists. Please sign in instead.";
+  }
+  if (code === "auth/weak-password") {
+    return "Please choose a stronger password (at least 6 characters).";
+  }
   if (code === "auth/user-disabled") {
     return "This account is currently unavailable. Please contact your church administrator.";
   }
@@ -271,4 +277,125 @@ export function friendlyErrorMessage(err, fallback = "Something went wrong. Plea
   }
   return fallback;
 }
+
+export const MAX_ATTACHMENT_DATA_URI_CHARS = 220000;
+export const MAX_FIRESTORE_ATTACHMENT_CHARS = 250000;
+
+export function isInlineUploadedImage(url) {
+  return String(url || "").trim().toLowerCase().startsWith("data:image/");
+}
+
+export function isExternalAttachmentLink(url) {
+  return String(url || "").trim().toLowerCase().startsWith("https://");
+}
+
+export function hasAttachmentImage(url) {
+  return isInlineUploadedImage(url) || isExternalAttachmentLink(url);
+}
+
+export function estimateAttachmentBytes(url) {
+  const clean = String(url || "").trim();
+  return isInlineUploadedImage(clean) ? clean.length : 0;
+}
+
+export function formatStorageSize(bytes) {
+  const n = Number(bytes || 0);
+  if (n <= 0) return "0 KB";
+  const kb = n / 1024;
+  return kb < 1024 ? `${Math.max(1, Math.round(kb))} KB` : `${(kb / 1024).toFixed(2)} MB`;
+}
+
+export function normalizeAttachmentImageUrl(rawInput) {
+  const trimmed = String(rawInput || "").trim();
+  if (!trimmed) return { ok: true, url: "" };
+  if (trimmed.toLowerCase().startsWith("data:image/")) {
+    if (trimmed.length > MAX_FIRESTORE_ATTACHMENT_CHARS) {
+      return { ok: false, error: "Image is too large for database storage. Pick a smaller image or use a Google Drive link." };
+    }
+    if (!trimmed.toLowerCase().includes(";base64,")) {
+      return { ok: false, error: "Invalid image format." };
+    }
+    return { ok: true, url: trimmed };
+  }
+  return normalizeLogoUrl(trimmed);
+}
+
+export async function compressImageFileToDataUri(file, maxDimension = 1080, maxChars = MAX_ATTACHMENT_DATA_URI_CHARS) {
+  if (!file) return "";
+  const bitmapUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Could not load selected image file."));
+      el.src = bitmapUrl;
+    });
+    const dimSteps = [maxDimension, 900, 720, 560, 420];
+    const qualitySteps = [0.8, 0.68, 0.56, 0.44, 0.34];
+    let bestDataUri = "";
+    for (const dim of dimSteps) {
+      const largest = Math.max(img.width || 1, img.height || 1);
+      const scale = largest > dim ? dim / largest : 1;
+      const w = Math.max(1, Math.round((img.width || 1) * scale));
+      const h = Math.max(1, Math.round((img.height || 1) * scale));
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      for (const q of qualitySteps) {
+        bestDataUri = canvas.toDataURL("image/jpeg", q);
+        if (bestDataUri.length <= maxChars) return bestDataUri;
+      }
+    }
+    return bestDataUri;
+  } finally {
+    URL.revokeObjectURL(bitmapUrl);
+  }
+}
+
+export function openImageLightbox(imageUrl, title = "Image Preview") {
+  if (!hasAttachmentImage(imageUrl)) return;
+  const fallback = fallbackDriveImageUrl(imageUrl);
+  let zoom = 1;
+  openModal(
+    title || "Image Preview",
+    `
+      <div class="stack-sm">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="muted">Use buttons or click image to zoom</span>
+          <div class="row-gap">
+            <button class="btn btn-outline btn-sm" id="lb-zoom-out" type="button">− Zoom Out</button>
+            <button class="btn btn-outline btn-sm" id="lb-zoom-reset" type="button">100%</button>
+            <button class="btn btn-primary btn-sm" id="lb-zoom-in" type="button">+ Zoom In</button>
+          </div>
+        </div>
+        <div style="overflow:auto;max-height:70vh;background:#0f172a;border-radius:12px;padding:12px;text-align:center;">
+          <img id="lb-img" src="${esc(imageUrl)}" alt="${esc(title)}"
+               ${fallback ? `onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${esc(fallback)}';}"` : ""}
+               style="max-width:100%;max-height:66vh;border-radius:8px;cursor:zoom-in;transition:transform .15s ease;transform-origin:center center;" />
+        </div>
+      </div>
+    `,
+    (body) => {
+      const img = body.querySelector("#lb-img");
+      const resetBtn = body.querySelector("#lb-zoom-reset");
+      const applyZoom = (next) => {
+        zoom = Math.max(1, Math.min(3.5, next));
+        if (img) {
+          img.style.transform = `scale(${zoom})`;
+          img.style.cursor = zoom > 1 ? "zoom-out" : "zoom-in";
+        }
+        if (resetBtn) resetBtn.textContent = `${Math.round(zoom * 100)}%`;
+      };
+      body.querySelector("#lb-zoom-in")?.addEventListener("click", () => applyZoom(zoom + 0.5));
+      body.querySelector("#lb-zoom-out")?.addEventListener("click", () => applyZoom(zoom - 0.5));
+      resetBtn?.addEventListener("click", () => applyZoom(1));
+      img?.addEventListener("click", () => applyZoom(zoom > 1.2 ? 1 : 2));
+    }
+  );
+}
+
 

@@ -25,7 +25,7 @@ class LanguageManager private constructor(context: Context) {
 
   fun applyLocale(context: Context): Context {
     val language = _currentLanguage.value
-    val locale = Locale(language)
+    val locale = Locale.forLanguageTag(language)
     Locale.setDefault(locale)
 
     val config = Configuration(context.resources.configuration)

@@ -1,8 +1,12 @@
 import {
+  createUserWithEmailAndPassword,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signInWithPopup,
-  signOut
+  signInWithRedirect,
+  signOut,
+  updateProfile
 } from "https://www.gstatic.com/firebasejs/11.6.0/firebase-auth.js";
 import {
   collection,
@@ -13,6 +17,7 @@ import {
   limit,
   onSnapshot,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -31,13 +36,19 @@ import {
   fallbackDriveImageUrl,
   friendlyErrorMessage,
   initials,
+  isInlineUploadedImage,
+  normalizeAttachmentImageUrl,
   normalizeLogoUrl,
   randomId,
   showToast
 } from "./utils.js";
 import { todayDateKey } from "./verses-catalog.js";
 import {
+  currentMonthKey,
   daysUntilMonthDay,
+  dueDateForMonthKey,
+  monthKeyToYm,
+  monthYearFromKey,
   parseFlexibleMonthDay,
   renderAnnouncementsView,
   renderBirthdaysView,
@@ -47,15 +58,30 @@ import {
   renderGivingView,
   renderMembersView,
   renderOverviewView,
-  renderPrayersView
+  renderPrayersView,
+  resolveSubMonthKey
 } from "./views-pastor.js";
 import {
   renderAuditLogsView,
   renderChurchAndPastorsView,
   renderUpdaterView
 } from "./views-admin.js";
+import {
+  renderBelieverEventsView,
+  renderBelieverGivingView,
+  renderBelieverHomeView,
+  renderBelieverOnboardingView,
+  renderBelieverPrayerView,
+  renderBelieverProfileView
+} from "./views-believer.js";
 
 const ROUTE_META = {
+  "b-onboarding": { title: "Welcome to GRACE AG", subtitle: "Membership registration & status" },
+  "b-home": { title: "GRACE AG", subtitle: "Daily verse, birthdays & church announcements" },
+  "b-giving": { title: "Giving & Monthly Dues", subtitle: "Family subscription history & offerings" },
+  "b-events": { title: "Events & Fellowship", subtitle: "Church services, sermons & care cells" },
+  "b-prayer": { title: "Prayer & Pastoral Care", subtitle: "Submit confidential prayer requests & visits" },
+  "b-profile": { title: "ID Card & Family", subtitle: "Digital membership card, profile & household" },
   overview: { title: "Overview", subtitle: "Live church summary & action queue" },
   members: { title: "Members & Approvals", subtitle: "Directory, profile photos & membership approvals" },
   families: { title: "Church Families", subtitle: "Household heads, roles & linked believer accounts" },
@@ -86,12 +112,25 @@ const state = {
   subscriptions: [],
   offerings: [],
   events: [],
+  sermons: [],
+  fellowshipGroups: [],
   celebrations: [],
   auditLogs: [],
+  believerMember: null,
+  believerFamily: null,
+  believerPrayers: [],
+  believerSubscriptions: [],
+  believerOfferings: [],
   ui: {
+    lang: localStorage.getItem("grace_ag_lang") === "ta" ? "ta" : "en",
+    authMode: "signin",
+    believerEventsTab: "events",
     memberSearch: "",
     memberFilter: "ALL",
-    givingTab: "subscriptions"
+    givingTab: "subscriptions",
+    givingMonth: currentMonthKey(),
+    givingStatusFilter: "ALL",
+    givingOffFilter: "ALL"
   }
 };
 
@@ -249,7 +288,158 @@ async function resolveOrClaimPortalProfile(firebaseUser) {
     }
   }
 
-  return null;
+  // New Believer sign-up on iPhone / Web: create initial BELIEVER/PENDING profile cleanly
+  const believerPayload = {
+    uid: firebaseUser.uid,
+    displayName: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split("@")[0] : "New Believer"),
+    email: firebaseUser.email || "",
+    phoneNumber: firebaseUser.phoneNumber || "",
+    role: "BELIEVER",
+    churchId: DEFAULT_CHURCH_ID,
+    accountStatus: "PENDING",
+    familyId: `fam_${firebaseUser.uid}`,
+    photoUrl: firebaseUser.photoURL || "",
+    profileCompleted: false,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp()
+  };
+  await setDoc(userRef, believerPayload);
+  return believerPayload;
+}
+
+function subscribeBelieverData() {
+  clearListeners();
+  const churchId = state.churchId;
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+
+  const rerenderIfSafe = () => {
+    const activeEl = document.activeElement;
+    const isEditingForm = activeEl && ["INPUT", "TEXTAREA", "SELECT"].includes(activeEl.tagName);
+    const modalOpen = !document.getElementById("modal-root")?.classList.contains("hidden");
+    if (!isEditingForm && !modalOpen) renderCurrentRoute();
+  };
+
+  const watch = (qOrRef, onNext, label) => {
+    const unsub = onSnapshot(
+      qOrRef,
+      (snap) => {
+        onNext(snap);
+        rerenderIfSafe();
+      },
+      (err) => {
+        console.warn(`Believer listener (${label}):`, err.message);
+      }
+    );
+    unsubscribers.push(unsub);
+  };
+
+  // Watch own user doc live so Pastor approval immediately unlocks the dashboard!
+  watch(doc(db, "users", uid), (snap) => {
+    if (!snap.exists()) return;
+    const prevStatus = state.currentUserProfile?.accountStatus;
+    const prevRole = state.currentUserProfile?.role;
+    const updated = { uid, ...snap.data() };
+    state.currentUserProfile = updated;
+    if (
+      (prevStatus !== "APPROVED" && updated.accountStatus === "APPROVED") ||
+      (prevRole === "BELIEVER" && (updated.role === "PASTOR" || updated.role === "SUPER_ADMIN"))
+    ) {
+      activateSessionShell(updated, auth.currentUser);
+    }
+  }, "selfUser");
+
+  watch(doc(db, "churches", churchId), (snap) => {
+    if (snap.exists()) {
+      state.churchConfig = { churchId, ...snap.data() };
+      const titleEl = document.getElementById("sidebar-church-name");
+      if (titleEl && state.churchConfig.name) titleEl.textContent = state.churchConfig.name;
+      applyChurchLogoToShell(state.churchConfig.logoUrl || "");
+    }
+  }, "churchConfig");
+
+  watch(doc(db, "believers", `mem_${uid}`), (snap) => {
+    state.believerMember = snap.exists() ? { memberId: snap.id, ...snap.data() } : null;
+  }, "selfBeliever");
+
+  if (state.currentUserProfile?.accountStatus !== "APPROVED") {
+    return;
+  }
+
+  watch(doc(db, "dailyVerseConfig", churchId), (snap) => {
+    state.dailyVerseConfig = snap.exists()
+      ? { churchId, ...snap.data() }
+      : { churchId, autoDailyEnabled: true, rotationHour: 6 };
+  }, "dailyVerseConfig");
+
+  watch(query(collection(db, "bibleVerses"), where("churchId", "==", churchId), limit(60)), (snap) => {
+    state.verses = snap.docs
+      .map((d) => ({ verseId: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  }, "bibleVerses");
+
+  watch(query(collection(db, "announcements"), where("churchId", "==", churchId), limit(50)), (snap) => {
+    state.announcements = snap.docs
+      .map((d) => ({ announcementId: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAtMillis || (b.createdAt?.seconds || 0) * 1000) - (a.createdAtMillis || (a.createdAt?.seconds || 0) * 1000));
+  }, "announcements");
+
+  watch(query(collection(db, "events"), where("churchId", "==", churchId), limit(60)), (snap) => {
+    state.events = snap.docs
+      .map((d) => ({ eventId: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAtMillis || (b.updatedAt?.seconds || 0) * 1000) - (a.createdAtMillis || (a.updatedAt?.seconds || 0) * 1000));
+  }, "events");
+
+  watch(query(collection(db, "sermons"), where("churchId", "==", churchId), limit(50)), (snap) => {
+    state.sermons = snap.docs
+      .map((d) => ({ sermonId: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  }, "sermons");
+
+  watch(query(collection(db, "fellowshipGroups"), where("churchId", "==", churchId), limit(50)), (snap) => {
+    state.fellowshipGroups = snap.docs.map((d) => ({ groupId: d.id, ...d.data() }));
+  }, "fellowshipGroups");
+
+  watch(query(collection(db, "churchCelebrations"), where("churchId", "==", churchId), limit(250)), (snap) => {
+    state.celebrations = snap.docs
+      .map((d) => ({ celebrationId: d.id, ...d.data() }))
+      .sort((a, b) => daysUntilMonthDay(a.monthDay) - daysUntilMonthDay(b.monthDay));
+  }, "churchCelebrations");
+
+  watch(query(collection(db, "prayerRequests"), where("uid", "==", uid), limit(50)), (snap) => {
+    state.believerPrayers = snap.docs
+      .map((d) => ({ requestId: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  }, "believerPrayers");
+
+  watch(query(collection(db, "offerings"), where("uid", "==", uid), limit(100)), (snap) => {
+    state.believerOfferings = snap.docs
+      .map((d) => ({ transactionId: d.id, ...d.data() }))
+      .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+  }, "believerOfferings");
+
+  const effectiveFamId = state.currentUserProfile?.familyId || `fam_${uid}`;
+  watch(doc(db, "families", effectiveFamId), (snap) => {
+    if (snap.exists()) {
+      state.believerFamily = { familyId: snap.id, ...snap.data() };
+    }
+  }, "believerFamily");
+
+  const mergedSubsMap = new Map();
+  const commitSubs = () => {
+    state.believerSubscriptions = Array.from(mergedSubsMap.values()).sort((a, b) => {
+      const cmp = resolveSubMonthKey(b).localeCompare(resolveSubMonthKey(a));
+      return cmp !== 0 ? cmp : (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0);
+    });
+  };
+  watch(query(collection(db, "subscriptions"), where("familyId", "==", effectiveFamId), limit(60)), (snap) => {
+    snap.docs.forEach((d) => mergedSubsMap.set(d.id, { subscriptionId: d.id, ...d.data() }));
+    commitSubs();
+  }, "believerSubsByFamily");
+  watch(query(collection(db, "subscriptions"), where("uid", "==", uid), limit(60)), (snap) => {
+    snap.docs.forEach((d) => mergedSubsMap.set(d.id, { subscriptionId: d.id, ...d.data() }));
+    commitSubs();
+  }, "believerSubsByUid");
 }
 
 function subscribeChurchData() {
@@ -330,13 +520,17 @@ function subscribeChurchData() {
       .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
   }, "prayerRequests");
 
-  watch(query(collection(db, "subscriptions"), where("churchId", "==", churchId), limit(200)), (snap) => {
+  watch(query(collection(db, "subscriptions"), where("churchId", "==", churchId), limit(500)), (snap) => {
     state.subscriptions = snap.docs
       .map((d) => ({ subscriptionId: d.id, ...d.data() }))
-      .sort((a, b) => (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0));
+      .sort((a, b) => {
+        const keyCmp = resolveSubMonthKey(b).localeCompare(resolveSubMonthKey(a));
+        if (keyCmp !== 0) return keyCmp;
+        return (b.updatedAt?.seconds || 0) - (a.updatedAt?.seconds || 0);
+      });
   }, "subscriptions");
 
-  watch(query(collection(db, "offerings"), where("churchId", "==", churchId), limit(200)), (snap) => {
+  watch(query(collection(db, "offerings"), where("churchId", "==", churchId), limit(250)), (snap) => {
     state.offerings = snap.docs
       .map((d) => ({ transactionId: d.id, ...d.data() }))
       .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
@@ -388,22 +582,493 @@ function updateNavBadges() {
 
 const actions = {
   navigate(route) {
-    if (["updater", "church", "audit"].includes(route) && state.currentUserProfile?.role !== "SUPER_ADMIN") {
+    const role = state.currentUserProfile?.role;
+    const isStaff = (role === "PASTOR" || role === "SUPER_ADMIN") && state.currentUserProfile?.accountStatus === "APPROVED";
+    if (!isStaff && !route.startsWith("b-")) {
+      route = state.currentUserProfile?.accountStatus === "APPROVED" ? "b-home" : "b-onboarding";
+    }
+    if (["updater", "church", "audit"].includes(route) && role !== "SUPER_ADMIN") {
       return;
     }
     state.route = route;
-    document.querySelectorAll(".nav-item").forEach((el) => {
+    document.querySelectorAll(".nav-item, .bottom-nav-item").forEach((el) => {
       el.classList.toggle("active", el.dataset.route === route);
     });
-    const meta = ROUTE_META[route] || ROUTE_META.overview;
-    document.getElementById("page-title").textContent = meta.title;
+    const meta = ROUTE_META[route] || (isStaff ? ROUTE_META.overview : ROUTE_META["b-home"]);
+    document.getElementById("page-title").textContent =
+      route === "b-home" ? (state.churchConfig?.name || "GRACE AG") : meta.title;
     document.getElementById("page-subtitle").textContent = meta.subtitle;
     toggleMobileSidebar(false);
+    window.scrollTo({ top: 0, behavior: "instant" });
     renderCurrentRoute();
   },
 
   rerender() {
     renderCurrentRoute();
+  },
+
+  toggleLanguage() {
+    state.ui.lang = state.ui.lang === "ta" ? "en" : "ta";
+    localStorage.setItem("grace_ag_lang", state.ui.lang);
+    renderCurrentRoute();
+  },
+
+  async signOutNow() {
+    clearListeners();
+    await signOut(auth);
+  },
+
+  async refreshCurrentUser() {
+    if (!auth.currentUser) return;
+    try {
+      const snap = await getDoc(doc(db, "users", auth.currentUser.uid));
+      if (snap.exists()) {
+        const updated = { uid: auth.currentUser.uid, ...snap.data() };
+        state.currentUserProfile = updated;
+        if (updated.accountStatus === "APPROVED") {
+          showToast("Your membership is approved! Welcome to GRACE AG.", "success");
+          activateSessionShell(updated, auth.currentUser);
+        } else {
+          showToast("Still awaiting Pastor review. Please check again shortly.", "info");
+          renderCurrentRoute();
+        }
+      }
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Could not refresh status."), "error");
+    }
+  },
+
+  async submitBelieverRegistration({ fullName, phoneNumber, gender, dateOfBirth, baptismStatus, familyName, address }) {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) throw new Error("Please sign in first.");
+      const cleanName = String(fullName || "").trim();
+      const cleanPhone = String(phoneNumber || "").trim();
+      if (!cleanName || !cleanPhone) throw new Error("Name and mobile number are required.");
+      const churchId = state.churchId || DEFAULT_CHURCH_ID;
+      const familyId = state.currentUserProfile?.familyId || `fam_${uid}`;
+      const memberId = `mem_${uid}`;
+      const membershipId = state.currentUserProfile?.membershipId || `GAG-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+      const cleanFamilyName = String(familyName || "").trim() || `${cleanName} Family`;
+      const email = auth.currentUser?.email || state.currentUserProfile?.email || "";
+
+      await setDoc(doc(db, "believers", memberId), {
+        memberId,
+        uid,
+        churchId,
+        membershipId,
+        fullName: cleanName,
+        phoneNumber: cleanPhone,
+        email,
+        gender: String(gender || "Male"),
+        dateOfBirth: String(dateOfBirth || "").trim(),
+        baptismStatus: String(baptismStatus || "BAPTIZED"),
+        address: String(address || "").trim(),
+        familyId,
+        familyName: cleanFamilyName,
+        familyRole: "FAMILY_HEAD",
+        membershipStatus: "PENDING",
+        profilePhotoUrl: state.currentUserProfile?.photoUrl || "",
+        verificationToken: `GAG-VERIFY-${membershipId}`,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+
+      await setDoc(doc(db, "membershipApplications", uid), {
+        applicationId: uid,
+        uid,
+        churchId,
+        fullName: cleanName,
+        phoneNumber: cleanPhone,
+        email,
+        gender: String(gender || "Male"),
+        dateOfBirth: String(dateOfBirth || "").trim(),
+        baptismStatus: String(baptismStatus || "BAPTIZED"),
+        address: String(address || "").trim(),
+        status: "PENDING",
+        submittedAt: serverTimestamp()
+      }, { merge: true });
+
+      await setDoc(doc(db, "families", familyId), {
+        familyId,
+        churchId,
+        familyName: cleanFamilyName,
+        headUid: uid,
+        headMemberId: memberId,
+        headName: cleanName,
+        headPhone: cleanPhone,
+        address: String(address || "").trim(),
+        dependentMembers: [],
+        linkedMemberUids: [uid],
+        sharedSubscriptionStatus: "PENDING",
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+
+      await updateDoc(doc(db, "users", uid), {
+        displayName: cleanName,
+        phoneNumber: cleanPhone,
+        membershipId,
+        familyId,
+        profileCompleted: true,
+        updatedAt: serverTimestamp()
+      });
+
+      const parsedDob = parseFlexibleMonthDay(dateOfBirth);
+      if (parsedDob) {
+        await setDoc(doc(db, "churchCelebrations", `bday_${uid}`), {
+          celebrationId: `bday_${uid}`,
+          churchId,
+          memberUid: uid,
+          memberName: cleanName,
+          profilePhotoUrl: state.currentUserProfile?.photoUrl || "",
+          type: "BIRTHDAY",
+          monthDay: parsedDob.monthDay,
+          displayDate: parsedDob.displayDate,
+          wishCount: 0,
+          wishedByUids: [],
+          recentWishes: [],
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      }
+
+      state.currentUserProfile = {
+        ...state.currentUserProfile,
+        displayName: cleanName,
+        phoneNumber: cleanPhone,
+        membershipId,
+        familyId,
+        profileCompleted: true
+      };
+      showToast("Registration submitted! Waiting for Pastor approval.", "success");
+      renderCurrentRoute();
+      return true;
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to submit registration. Please try again."), "error");
+      return false;
+    }
+  },
+
+  async sendBelieverCelebrationWish(cel) {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid || !cel?.celebrationId) return;
+      const existingUids = Array.isArray(cel.wishedByUids) ? cel.wishedByUids : [];
+      if (existingUids.includes(uid)) return;
+      const senderName = state.believerMember?.fullName || state.currentUserProfile?.displayName || "Church Member";
+      const isAnniv = cel.type === "WEDDING_ANNIVERSARY";
+      const wishMsg = isAnniv
+        ? `Happy Wedding Anniversary ${cel.memberName}! May God bless your home.`
+        : `Happy Birthday ${cel.memberName}! God bless you abundantly!`;
+      const createdAtText = new Date().toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+      const prevWishes = Array.isArray(cel.recentWishes) ? cel.recentWishes.slice(0, 49) : [];
+      await updateDoc(doc(db, "churchCelebrations", cel.celebrationId), {
+        wishCount: Number(cel.wishCount || existingUids.length) + 1,
+        wishedByUids: [...existingUids, uid],
+        recentWishes: [{ senderUid: uid, senderName, message: wishMsg, createdAtText }, ...prevWishes],
+        updatedAt: serverTimestamp()
+      });
+      showToast(`Blessing sent to ${cel.memberName}!`, "success");
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Could not send wish right now."), "error");
+    }
+  },
+
+  async submitBelieverSubscriptionPayment({ existingSubscriptionId, monthKey, monthYear, amountDue, paymentMethod, transactionReference }) {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) throw new Error("Please sign in first.");
+      const cleanRef = String(transactionReference || "").trim();
+      if (!cleanRef) throw new Error("Please enter a UTR or payment reference.");
+      const churchId = state.churchId || DEFAULT_CHURCH_ID;
+      const familyId = state.believerFamily?.familyId || state.currentUserProfile?.familyId || `fam_${uid}`;
+      const familyName = state.believerFamily?.familyName || state.believerMember?.familyName || `${state.currentUserProfile?.displayName || "Believer"} Family`;
+      const memberCount = 1 + (Array.isArray(state.believerFamily?.dependentMembers) ? state.believerFamily.dependentMembers.length : 0);
+      const payerName = state.believerMember?.fullName || state.currentUserProfile?.displayName || "Believer";
+      const membershipId = state.believerMember?.membershipId || state.currentUserProfile?.membershipId || "";
+      const subId = existingSubscriptionId || `sub_${familyId}_${monthKey}`;
+      const todayLabel = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+      const reqReceipt = `REQ-SUB-${monthKey.replace("_", "")}-${String(Math.floor(1000 + Math.random() * 9000))}`;
+
+      const subRef = doc(db, "subscriptions", subId);
+      const existingSnap = await getDoc(subRef);
+      if (existingSnap.exists()) {
+        await updateDoc(subRef, {
+          status: "PENDING_VERIFICATION",
+          amountPaid: 0,
+          paidDate: todayLabel,
+          paidByUid: uid,
+          paidByName: payerName,
+          paymentMethod,
+          transactionReference: cleanRef,
+          receiptNumber: reqReceipt,
+          rejectionReason: "",
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        await setDoc(subRef, {
+          subscriptionId: subId,
+          churchId,
+          uid,
+          familyId,
+          familyName,
+          familyMemberCount: memberCount,
+          memberName: state.believerFamily?.headName || payerName,
+          membershipId,
+          monthKey,
+          monthYear: monthYear || monthYearFromKey(monthKey),
+          amountDue: Number(amountDue || state.churchConfig?.monthlyDuesAmount || 500),
+          amountPaid: 0,
+          status: "PENDING_VERIFICATION",
+          dueDate: dueDateForMonthKey(monthKey),
+          paidDate: todayLabel,
+          paidByUid: uid,
+          paidByName: payerName,
+          paymentMethod,
+          transactionReference: cleanRef,
+          receiptNumber: reqReceipt,
+          rejectionReason: "",
+          updatedAt: serverTimestamp()
+        });
+      }
+
+      if (monthKey === currentMonthKey() && state.believerFamily?.familyId) {
+        try {
+          await updateDoc(doc(db, "families", state.believerFamily.familyId), {
+            sharedSubscriptionStatus: "PENDING_VERIFICATION",
+            lastSubscriptionId: subId,
+            lastPaidByUid: uid,
+            lastPaidByName: payerName,
+            updatedAt: serverTimestamp()
+          });
+        } catch { /* non-critical */ }
+      }
+
+      showToast("Monthly dues proof submitted for Pastor verification!", "success");
+      return true;
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to submit payment proof. Please try again."), "error");
+      return false;
+    }
+  },
+
+  async submitBelieverOffering({ category, amount, paymentMethod, transactionReference, note }) {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) throw new Error("Please sign in first.");
+      const numAmount = Number(amount || 0);
+      if (!(numAmount > 0 && numAmount <= 10000000)) throw new Error("Enter a valid offering amount.");
+      const cleanRef = String(transactionReference || "").trim();
+      if (!cleanRef) throw new Error("Please enter a UTR or reference number.");
+      const txId = randomId("off", 12);
+      const payerName = state.believerMember?.fullName || state.currentUserProfile?.displayName || "Believer";
+      const membershipId = state.believerMember?.membershipId || state.currentUserProfile?.membershipId || "";
+      const catCode = String(category || "OFFR").slice(0, 4).toUpperCase();
+      const receiptNumber = `REQ-${catCode}-${String(Math.floor(100000 + Math.random() * 900000))}`;
+      const todayLabel = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+
+      await setDoc(doc(db, "offerings", txId), {
+        transactionId: txId,
+        uid,
+        churchId: state.churchId || DEFAULT_CHURCH_ID,
+        donorName: payerName,
+        membershipId,
+        category,
+        amount: numAmount,
+        paymentMethod,
+        status: "PENDING",
+        date: todayLabel,
+        note: String(note || "").trim(),
+        transactionReference: cleanRef,
+        receiptNumber,
+        createdAt: serverTimestamp()
+      });
+      showToast("Offering submitted! Pastor will verify and issue official receipt.", "success");
+      return true;
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to submit offering right now."), "error");
+      return false;
+    }
+  },
+
+  async toggleBelieverEventRsvp(ev) {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid || !ev?.eventId) return;
+      const current = Array.isArray(ev.attendeeIds) ? ev.attendeeIds : [];
+      const isGoing = current.includes(uid);
+      const next = isGoing ? current.filter((id) => id !== uid) : [...current, uid];
+      await updateDoc(doc(db, "events", ev.eventId), {
+        attendeeIds: next,
+        registeredCount: next.length,
+        updatedAt: serverTimestamp()
+      });
+      showToast(isGoing ? "RSVP cancelled." : "RSVP confirmed! See you there.", "success");
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Could not update RSVP."), "error");
+    }
+  },
+
+  async submitBelieverPrayer({ title, description, privacy, isAnonymous }) {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) throw new Error("Please sign in first.");
+      const cleanTitle = String(title || "").trim();
+      const cleanDesc = String(description || "").trim();
+      if (!cleanTitle || !cleanDesc) throw new Error("Please enter both title and details.");
+      const requestId = randomId("pr", 12);
+      const senderName = isAnonymous
+        ? "Anonymous Believer"
+        : (state.believerMember?.fullName || state.currentUserProfile?.displayName || "Believer");
+      const todayLabel = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+
+      await setDoc(doc(db, "prayerRequests", requestId), {
+        requestId,
+        uid,
+        churchId: state.churchId || DEFAULT_CHURCH_ID,
+        requesterName: senderName,
+        title: cleanTitle.slice(0, 195),
+        description: cleanDesc.slice(0, 1950),
+        privacy: ["PASTOR_ONLY", "PRAYER_INTERCESSORS", "CHURCH_FAMILY"].includes(privacy) ? privacy : "PASTOR_ONLY",
+        isAnonymous: Boolean(isAnonymous),
+        status: "NEW",
+        submittedDate: todayLabel,
+        pastorResponse: "",
+        createdAt: serverTimestamp()
+      });
+      showToast("Prayer request sent to your Pastor.", "success");
+      return true;
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Could not submit prayer request."), "error");
+      return false;
+    }
+  },
+
+  async requestPastoralVisit({ careType, locationDetails, notes }) {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) throw new Error("Please sign in first.");
+      const alertId = randomId("care", 12);
+      const name = state.believerMember?.fullName || state.currentUserProfile?.displayName || "Believer";
+      await setDoc(doc(db, "pastoralCareAlerts", alertId), {
+        alertId,
+        churchId: state.churchId || DEFAULT_CHURCH_ID,
+        memberUid: uid,
+        memberName: name,
+        memberPhone: state.believerMember?.phoneNumber || state.currentUserProfile?.phoneNumber || "",
+        membershipId: state.believerMember?.membershipId || state.currentUserProfile?.membershipId || "",
+        careType: ["HOSPITAL_VISIT", "HOME_BLESSING", "BEREAVEMENT_CARE"].includes(careType) ? careType : "HOME_BLESSING",
+        status: "PENDING",
+        locationDetails: String(locationDetails || "").trim(),
+        notes: String(notes || "").trim(),
+        createdAt: serverTimestamp()
+      });
+      showToast("Pastoral visit request sent!", "success");
+      return true;
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Could not send visit request."), "error");
+      return false;
+    }
+  },
+
+  async updateBelieverProfile({ fullName, phoneNumber, dateOfBirth, address, profilePhotoUrl }) {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) throw new Error("Please sign in first.");
+      const cleanName = String(fullName || "").trim();
+      if (!cleanName) throw new Error("Name cannot be empty.");
+      const userPatch = {
+        displayName: cleanName,
+        phoneNumber: String(phoneNumber || "").trim(),
+        updatedAt: serverTimestamp()
+      };
+      if (profilePhotoUrl && profilePhotoUrl.length <= 195000) {
+        userPatch.photoUrl = profilePhotoUrl;
+      }
+      await updateDoc(doc(db, "users", uid), userPatch);
+
+      const believerPatch = {
+        memberId: `mem_${uid}`,
+        uid,
+        churchId: state.churchId || DEFAULT_CHURCH_ID,
+        fullName: cleanName,
+        phoneNumber: String(phoneNumber || "").trim(),
+        dateOfBirth: String(dateOfBirth || "").trim(),
+        address: String(address || "").trim(),
+        updatedAt: serverTimestamp()
+      };
+      if (profilePhotoUrl && profilePhotoUrl.length <= 195000) {
+        believerPatch.profilePhotoUrl = profilePhotoUrl;
+      }
+      await setDoc(doc(db, "believers", `mem_${uid}`), believerPatch, { merge: true });
+
+      const parsedDob = parseFlexibleMonthDay(dateOfBirth);
+      if (parsedDob) {
+        await setDoc(doc(db, "churchCelebrations", `bday_${uid}`), {
+          celebrationId: `bday_${uid}`,
+          churchId: state.churchId || DEFAULT_CHURCH_ID,
+          memberUid: uid,
+          memberName: cleanName,
+          profilePhotoUrl: profilePhotoUrl || state.believerMember?.profilePhotoUrl || state.currentUserProfile?.photoUrl || "",
+          type: "BIRTHDAY",
+          monthDay: parsedDob.monthDay,
+          displayDate: parsedDob.displayDate,
+          updatedAt: serverTimestamp()
+        }, { merge: true });
+      }
+
+      showToast("Profile updated successfully!", "success");
+      return true;
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Could not update profile."), "error");
+      return false;
+    }
+  },
+
+  async addBelieverFamilyDependent({ name, relationship, baptismStatus }) {
+    try {
+      const uid = auth.currentUser?.uid;
+      if (!uid) throw new Error("Please sign in first.");
+      const cleanName = String(name || "").trim();
+      if (!cleanName) throw new Error("Please enter member's name.");
+      const churchId = state.churchId || DEFAULT_CHURCH_ID;
+      const famId = state.believerFamily?.familyId || state.currentUserProfile?.familyId || `fam_${uid}`;
+      const existingDeps = Array.isArray(state.believerFamily?.dependentMembers) ? state.believerFamily.dependentMembers : [];
+      const newEntry = {
+        id: randomId("dep", 8),
+        name: cleanName,
+        relationship: String(relationship || "Other"),
+        baptismStatus: String(baptismStatus || "NOT_BAPTIZED")
+      };
+
+      if (state.believerFamily?.familyId) {
+        await updateDoc(doc(db, "families", famId), {
+          dependentMembers: [...existingDeps, newEntry],
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        const myName = state.believerMember?.fullName || state.currentUserProfile?.displayName || "Believer";
+        await setDoc(doc(db, "families", famId), {
+          familyId: famId,
+          churchId,
+          familyName: `${myName} Family`,
+          headUid: uid,
+          headMemberId: `mem_${uid}`,
+          headName: myName,
+          headPhone: state.believerMember?.phoneNumber || state.currentUserProfile?.phoneNumber || "",
+          dependentMembers: [newEntry],
+          linkedMemberUids: [uid],
+          sharedSubscriptionStatus: "PENDING",
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+      showToast(`${cleanName} added to your church family!`, "success");
+      return true;
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Could not add family member."), "error");
+      return false;
+    }
   },
 
   async updateUserRoleStatus(uid, role, accountStatus) {
@@ -1038,11 +1703,15 @@ const actions = {
     }
   },
 
-  async publishAnnouncement({ category, titleEnglish, titleTamil, bodyEnglish, bodyTamil }) {
+  async publishAnnouncement({ category, titleEnglish, titleTamil, bodyEnglish, bodyTamil, imageUrl = "" }) {
     try {
       const announcementId = randomId("ann", 8);
       const titleEn = String(titleEnglish || "").trim();
       const bodyEn = String(bodyEnglish || "").trim();
+      const imgCheck = normalizeAttachmentImageUrl(imageUrl);
+      if (!imgCheck.ok) throw new Error(imgCheck.error);
+      const safeCat = category || "GENERAL_NOTICE";
+      const todayLabel = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
       await setDoc(doc(db, "announcements", announcementId), {
         announcementId,
         churchId: state.churchId,
@@ -1050,14 +1719,17 @@ const actions = {
         titleTamil: String(titleTamil || "").trim() || titleEn,
         bodyEnglish: bodyEn,
         bodyTamil: String(bodyTamil || "").trim() || bodyEn,
-        category: category || "GENERAL",
-        publishDate: "Just now",
+        category: safeCat,
+        publishDate: todayLabel,
         expiryDate: "",
-        isEmergency: category === "EMERGENCY",
+        isEmergency: safeCat === "EMERGENCY_NOTICE",
         authorName: state.currentUserProfile?.displayName || "Pastor",
         targetGroup: "ALL",
+        imageUrl: imgCheck.url || "",
+        createdAtMillis: Date.now(),
         createdBy: auth.currentUser.uid,
-        createdAt: serverTimestamp()
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
       });
       await recordAuditLog(`Web Portal: Published announcement "${titleEn}"`);
       showToast("Announcement broadcast to all members!", "success");
@@ -1065,6 +1737,41 @@ const actions = {
     } catch (err) {
       showToast(friendlyErrorMessage(err, "Failed to publish announcement. Please try again."), "error");
       return false;
+    }
+  },
+
+  async removeAnnouncementImage(announcementId) {
+    try {
+      await updateDoc(doc(db, "announcements", announcementId), {
+        imageUrl: "",
+        updatedAt: serverTimestamp()
+      });
+      await recordAuditLog(`Web Portal: Removed image from announcement ${announcementId}`);
+      showToast("Announcement image removed to free storage.", "success");
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Failed to remove announcement image."), "error");
+    }
+  },
+
+  async cleanupAnnouncementImages(olderThanDays = 30) {
+    try {
+      const cutoff = Date.now() - olderThanDays * 24 * 60 * 60 * 1000;
+      const targets = state.announcements.filter((a) => {
+        if (!isInlineUploadedImage(a.imageUrl)) return false;
+        if (olderThanDays <= 0) return true;
+        const ms = Number(a.createdAtMillis || 0) || (a.createdAt?.toDate ? a.createdAt.toDate().getTime() : 0);
+        return ms <= 0 || ms < cutoff;
+      });
+      for (const a of targets) {
+        await updateDoc(doc(db, "announcements", a.announcementId), {
+          imageUrl: "",
+          updatedAt: serverTimestamp()
+        });
+      }
+      await recordAuditLog(`Web Portal: Cleaned up ${targets.length} announcement image(s)`);
+      showToast(targets.length > 0 ? `Cleared ${targets.length} announcement image(s).` : "No matching images to clean up.", "success");
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Failed to clean up announcement images."), "error");
     }
   },
 
@@ -1092,49 +1799,259 @@ const actions = {
     }
   },
 
-  async verifySubscription(subscriptionId, approve) {
+  async _nextSequentialReceipt(counterKey, prefix) {
+    try {
+      const counterRef = doc(db, "churches", state.churchId, "counters", counterKey);
+      const seq = await runTransaction(db, async (tx) => {
+        const snap = await tx.get(counterRef);
+        const current = snap.exists() ? Number(snap.data()?.lastNumber || 0) : 0;
+        const next = current + 1;
+        tx.set(counterRef, { lastNumber: next });
+        return next;
+      });
+      return `${prefix}-${String(seq).padStart(4, "0")}`;
+    } catch {
+      return `${prefix}-${Date.now().toString().slice(-4)}`;
+    }
+  },
+
+  async verifySubscription(subscriptionId, approve, rejectionReason = "") {
     try {
       const sub = state.subscriptions.find((s) => s.subscriptionId === subscriptionId);
       if (!sub) return;
+      const curKey = currentMonthKey();
+      const resolvedKey = resolveSubMonthKey(sub) || curKey;
+      const monthYm = monthKeyToYm(resolvedKey);
+      const monthYear = sub.monthYear || monthYearFromKey(resolvedKey);
       const todayLabel = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+      const updatesCurrentCycle = !resolvedKey || resolvedKey >= curKey;
+
       if (approve) {
-        const receipt = sub.receiptNumber || `GAG-SUB-${Date.now().toString().slice(-6)}`;
+        const existingRec = String(sub.receiptNumber || "");
+        const receipt = existingRec.startsWith("REC-")
+          ? existingRec
+          : await actions._nextSequentialReceipt(`receipt_sub_${monthYm}`, `REC-SUB-${monthYm}`);
         await updateDoc(doc(db, "subscriptions", subscriptionId), {
           status: "PAID",
+          monthKey: resolvedKey,
+          monthYear,
           amountPaid: Number(sub.amountDue || 0),
           paidDate: sub.paidDate || todayLabel,
-          paymentMethod: sub.paymentMethod || "CASH_VERIFIED",
+          paymentMethod: sub.paymentMethod || "CASH_OFFLINE",
           receiptNumber: receipt,
+          rejectionReason: "",
           updatedAt: serverTimestamp()
         });
-        if (sub.familyId) {
+        if (sub.familyId && updatesCurrentCycle) {
           await setDoc(
             doc(db, "families", sub.familyId),
-            { sharedSubscriptionStatus: "PAID", lastPaidDate: todayLabel, lastPaidMonthYear: sub.monthYear || "", updatedAt: serverTimestamp() },
+            {
+              sharedSubscriptionStatus: "PAID",
+              lastSubscriptionId: subscriptionId,
+              lastPaidDate: sub.paidDate || todayLabel,
+              lastPaidMonthYear: monthYear,
+              lastPaidByUid: sub.paidByUid || "",
+              lastPaidByName: sub.paidByName || "",
+              updatedAt: serverTimestamp()
+            },
             { merge: true }
           );
         }
-        await recordAuditLog(`Web Portal: Verified monthly dues PAID for ${sub.familyName || sub.memberName}`);
-        showToast("Monthly family subscription marked PAID!", "success");
+        await recordAuditLog(`Web Portal: Verified monthly dues PAID for ${sub.familyName || sub.memberName} (${monthYear})`);
+        showToast(`Monthly family subscription (${monthYear}) marked PAID!`, "success");
       } else {
+        const cleanReason =
+          String(rejectionReason || "").trim().slice(0, 240) ||
+          "Payment reference could not be verified. Please verify details and resubmit.";
         await updateDoc(doc(db, "subscriptions", subscriptionId), {
           status: "PENDING",
+          monthKey: resolvedKey,
+          monthYear,
           amountPaid: 0,
           paidDate: "",
+          paidByUid: "",
+          paidByName: "",
+          paymentMethod: "",
           transactionReference: "",
+          receiptNumber: "",
+          rejectionReason: cleanReason,
           updatedAt: serverTimestamp()
         });
-        if (sub.familyId) {
+        if (sub.familyId && updatesCurrentCycle) {
           await setDoc(
             doc(db, "families", sub.familyId),
             { sharedSubscriptionStatus: "PENDING", updatedAt: serverTimestamp() },
             { merge: true }
           );
         }
-        showToast("Payment claim returned to PENDING.", "info");
+        await recordAuditLog(`Web Portal: Rejected dues claim for ${sub.familyName || sub.memberName} (${monthYear}): ${cleanReason}`);
+        showToast("Payment claim returned to PENDING with reason.", "info");
       }
     } catch (err) {
       showToast(friendlyErrorMessage(err, "Verification failed. Please try again."), "error");
+    }
+  },
+
+  async waiveSubscription(subscriptionId, note = "") {
+    try {
+      const sub = state.subscriptions.find((s) => s.subscriptionId === subscriptionId);
+      if (!sub) return;
+      const curKey = currentMonthKey();
+      const resolvedKey = resolveSubMonthKey(sub) || curKey;
+      const monthYear = sub.monthYear || monthYearFromKey(resolvedKey);
+      const todayLabel = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+      await updateDoc(doc(db, "subscriptions", subscriptionId), {
+        status: "WAIVED",
+        monthKey: resolvedKey,
+        monthYear,
+        amountPaid: 0,
+        paidDate: todayLabel,
+        paymentMethod: "WAIVED",
+        transactionReference: String(note || "").trim().slice(0, 120),
+        rejectionReason: "",
+        updatedAt: serverTimestamp()
+      });
+      if (sub.familyId && (!resolvedKey || resolvedKey >= curKey)) {
+        await setDoc(
+          doc(db, "families", sub.familyId),
+          {
+            sharedSubscriptionStatus: "WAIVED",
+            lastSubscriptionId: subscriptionId,
+            lastPaidDate: todayLabel,
+            lastPaidMonthYear: monthYear,
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        );
+      }
+      await recordAuditLog(`Web Portal: Waived ${monthYear} dues for ${sub.familyName || sub.memberName}`);
+      showToast(`Monthly due waived for ${sub.familyName || sub.memberName}.`, "success");
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Could not waive subscription. Please try again."), "error");
+    }
+  },
+
+  async generateFamilyDues(monthKeyInput) {
+    try {
+      const curKey = currentMonthKey();
+      const targetKey =
+        monthKeyInput && monthKeyInput !== "ALL" && /^\d{4}_\d{2}$/.test(monthKeyInput)
+          ? monthKeyInput
+          : curKey;
+      const targetLabel = monthYearFromKey(targetKey);
+      const dueDate = dueDateForMonthKey(targetKey);
+      const rawDues = Number(state.churchConfig?.monthlyDuesAmount ?? 500);
+      const amountDue = Number.isFinite(rawDues) ? Math.max(0, Math.min(1000000, rawDues)) : 500;
+      const initialStatus = amountDue <= 0 ? "WAIVED" : "PENDING";
+
+      const userByUid = new Map((state.users || []).map((u) => [u.uid, u]));
+      const believerByUid = new Map((state.believers || []).map((b) => [b.uid, b]));
+      const households = new Map();
+
+      for (const fam of state.families || []) {
+        if (!fam.familyId) continue;
+        const headUser = fam.headUid ? userByUid.get(fam.headUid) : null;
+        if (headUser && (headUser.accountStatus === "REJECTED" || headUser.accountStatus === "SUSPENDED")) {
+          const hasOtherActive = (fam.linkedMemberUids || []).some((uid) => {
+            const u = userByUid.get(uid);
+            return u && u.accountStatus !== "REJECTED" && u.accountStatus !== "SUSPENDED";
+          });
+          if (!hasOtherActive) continue;
+        }
+        const linked = Array.isArray(fam.linkedMemberUids) ? fam.linkedMemberUids : [];
+        const deps = (Array.isArray(fam.dependentMembers) ? fam.dependentMembers : []).filter(
+          (d) => !d.linkedUid || d.linkedUid !== fam.headUid
+        );
+        const memberCount = Math.max(1 + deps.length, linked.length, 1);
+        const headBeliever = fam.headUid ? believerByUid.get(fam.headUid) : null;
+        households.set(fam.familyId, {
+          familyId: fam.familyId,
+          uid: fam.headUid || linked[0] || "",
+          familyName: fam.familyName || `${fam.headName || headUser?.displayName || "Household"} Family`,
+          memberName: fam.headName || headUser?.displayName || "Household Head",
+          membershipId: fam.headMemberId || headUser?.membershipId || headBeliever?.membershipId || "",
+          familyMemberCount: memberCount
+        });
+      }
+
+      for (const b of state.believers || []) {
+        if (!b.uid) continue;
+        if (b.membershipStatus === "REJECTED" || b.membershipStatus === "SUSPENDED") continue;
+        const famId = b.familyId || `fam_${b.uid}`;
+        if (households.has(famId)) continue;
+        const alreadyInOther = Array.from(state.families || []).some(
+          (f) => f.headUid === b.uid || (Array.isArray(f.linkedMemberUids) && f.linkedMemberUids.includes(b.uid))
+        );
+        if (alreadyInOther) continue;
+        households.set(famId, {
+          familyId: famId,
+          uid: b.uid,
+          familyName: b.familyName || `${b.fullName || "Believer"} Family`,
+          memberName: b.fullName || "Believer",
+          membershipId: b.membershipId || "",
+          familyMemberCount: Math.max(1, 1 + (Array.isArray(b.familyMembers) ? b.familyMembers.length : 0))
+        });
+      }
+
+      let createdCount = 0;
+      for (const hh of households.values()) {
+        if (!hh.uid) continue;
+        const safeFam = String(hh.familyId).replace(/[^A-Za-z0-9_-]/g, "_");
+        const subId = `sub_${safeFam}_${targetKey}`;
+        const subRef = doc(db, "subscriptions", subId);
+        const existingSnap = await getDoc(subRef);
+        if (existingSnap.exists()) continue;
+
+        await setDoc(subRef, {
+          subscriptionId: subId,
+          churchId: state.churchId,
+          uid: hh.uid,
+          familyId: hh.familyId,
+          familyName: hh.familyName,
+          familyMemberCount: hh.familyMemberCount,
+          memberName: hh.memberName,
+          membershipId: hh.membershipId,
+          monthKey: targetKey,
+          monthYear: targetLabel,
+          amountDue,
+          amountPaid: 0,
+          status: initialStatus,
+          dueDate,
+          paidDate: "",
+          paidByUid: "",
+          paidByName: "",
+          paymentMethod: "",
+          transactionReference: "",
+          receiptNumber: "",
+          rejectionReason: "",
+          updatedAt: serverTimestamp()
+        });
+
+        if (targetKey >= curKey) {
+          try {
+            await setDoc(
+              doc(db, "families", hh.familyId),
+              {
+                sharedSubscriptionStatus: initialStatus,
+                lastSubscriptionId: subId,
+                updatedAt: serverTimestamp()
+              },
+              { merge: true }
+            );
+          } catch { /* ignore non-existent solo family */ }
+        }
+        createdCount += 1;
+      }
+
+      await recordAuditLog(`Web Portal: Generated ${createdCount} household bill(s) for ${targetLabel}`);
+      showToast(
+        createdCount > 0
+          ? `Generated ${createdCount} family monthly due(s) for ${targetLabel}!`
+          : `All active households already have a bill for ${targetLabel}.`,
+        createdCount > 0 ? "success" : "info"
+      );
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Unable to generate monthly dues. Please try again."), "error");
     }
   },
 
@@ -1142,9 +2059,23 @@ const actions = {
     try {
       const off = state.offerings.find((o) => o.transactionId === transactionId);
       if (!off) return;
+      let receipt = String(off.receiptNumber || "");
+      if (nextStatus === "SUCCESS" && !receipt.startsWith("REC-")) {
+        const catCodes = {
+          TITHE: "TITH",
+          GENERAL_OFFERING: "GEN",
+          MISSIONARY_SUPPORT: "MISS",
+          BUILDING_FUND: "BLDG",
+          CHARITY_WELFARE: "CHAR",
+          SPECIAL_THANKSGIVING: "THNK"
+        };
+        const code = catCodes[off.category] || "OFF";
+        const ym = monthKeyToYm(currentMonthKey());
+        receipt = await actions._nextSequentialReceipt(`receipt_off_${ym}`, `REC-${code}-${ym}`);
+      }
       await updateDoc(doc(db, "offerings", transactionId), {
         status: nextStatus,
-        receiptNumber: off.receiptNumber || `GAG-OFF-${Date.now().toString().slice(-6)}`,
+        receiptNumber: receipt || `REQ-OFF-${Date.now().toString().slice(-4)}`,
         updatedAt: serverTimestamp()
       });
       await recordAuditLog(`Web Portal: Marked offering ${transactionId} as ${nextStatus}`);
@@ -1158,6 +2089,8 @@ const actions = {
     try {
       const eventId = randomId("ev", 8);
       const titleEn = String(payload.titleEnglish || "").trim();
+      const imgCheck = normalizeAttachmentImageUrl(payload.imageUrl || "");
+      if (!imgCheck.ok) throw new Error(imgCheck.error);
       await setDoc(doc(db, "events", eventId), {
         eventId,
         churchId: state.churchId,
@@ -1169,11 +2102,14 @@ const actions = {
         startTime: String(payload.startTime || "").trim(),
         endTime: "",
         venue: String(payload.venue || "").trim(),
+        isRsvpRequired: true,
         capacity: Math.max(1, Math.min(10000, Math.round(Number(payload.capacity || 300)))),
         registeredCount: 0,
         attendeeIds: [],
         organizer: state.currentUserProfile?.displayName || "Church Leadership",
         category: payload.category || "SUNDAY_SERVICE",
+        imageUrl: imgCheck.url || "",
+        createdAtMillis: Date.now(),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
@@ -1183,6 +2119,41 @@ const actions = {
     } catch (err) {
       showToast(friendlyErrorMessage(err, "Failed to create event. Please try again."), "error");
       return false;
+    }
+  },
+
+  async removeEventImage(eventId) {
+    try {
+      await updateDoc(doc(db, "events", eventId), {
+        imageUrl: "",
+        updatedAt: serverTimestamp()
+      });
+      await recordAuditLog(`Web Portal: Removed image from event ${eventId}`);
+      showToast("Event image removed to free storage.", "success");
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Failed to remove event image."), "error");
+    }
+  },
+
+  async cleanupEventImages(olderThanDays = 30) {
+    try {
+      const cutoff = Date.now() - olderThanDays * 24 * 60 * 60 * 1000;
+      const targets = state.events.filter((ev) => {
+        if (!isInlineUploadedImage(ev.imageUrl)) return false;
+        if (olderThanDays <= 0) return true;
+        const ms = Number(ev.createdAtMillis || 0) || (ev.createdAt?.toDate ? ev.createdAt.toDate().getTime() : 0);
+        return ms <= 0 || ms < cutoff;
+      });
+      for (const ev of targets) {
+        await updateDoc(doc(db, "events", ev.eventId), {
+          imageUrl: "",
+          updatedAt: serverTimestamp()
+        });
+      }
+      await recordAuditLog(`Web Portal: Cleaned up ${targets.length} event image(s)`);
+      showToast(targets.length > 0 ? `Cleared ${targets.length} event image(s).` : "No matching images to clean up.", "success");
+    } catch (err) {
+      showToast(friendlyErrorMessage(err, "Failed to clean up event images."), "error");
     }
   },
 
@@ -1422,6 +2393,12 @@ function renderCurrentRoute() {
   if (!container || !state.currentUserProfile) return;
 
   switch (state.route) {
+    case "b-onboarding": return renderBelieverOnboardingView(container, state, actions);
+    case "b-home": return renderBelieverHomeView(container, state, actions);
+    case "b-giving": return renderBelieverGivingView(container, state, actions);
+    case "b-events": return renderBelieverEventsView(container, state, actions);
+    case "b-prayer": return renderBelieverPrayerView(container, state, actions);
+    case "b-profile": return renderBelieverProfileView(container, state, actions);
     case "overview": return renderOverviewView(container, state, actions);
     case "members": return renderMembersView(container, state, actions);
     case "families": return renderFamiliesView(container, state, actions);
@@ -1445,8 +2422,50 @@ function toggleMobileSidebar(open) {
   backdrop?.classList.toggle("hidden", !open);
 }
 
+function isIosStandalonePwa() {
+  const ua = navigator.userAgent || "";
+  const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia?.("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  return isIos && standalone;
+}
+
+function activateSessionShell(profile, firebaseUser) {
+  const authScreen = document.getElementById("auth-screen");
+  const appShell = document.getElementById("app-shell");
+  const isStaff =
+    (profile.role === "PASTOR" || profile.role === "SUPER_ADMIN") &&
+    profile.accountStatus === "APPROVED";
+  const isApprovedBeliever = !isStaff && profile.accountStatus === "APPROVED";
+
+  state.currentUserProfile = profile;
+  state.churchId = profile.churchId || DEFAULT_CHURCH_ID;
+
+  document.body.classList.toggle("believer-mode", !isStaff);
+  document.getElementById("sidebar-role-badge").textContent = String(profile.role || "BELIEVER").replace(/_/g, " ");
+  document.getElementById("user-name").textContent = profile.displayName || firebaseUser?.displayName || "Member";
+  document.getElementById("user-email").textContent = profile.email || firebaseUser?.email || "";
+  document.getElementById("user-avatar").textContent = initials(profile.displayName || firebaseUser?.email);
+  document.getElementById("topbar-church-id").textContent = state.churchId;
+
+  document.getElementById("believer-nav-group")?.classList.toggle("hidden", isStaff || !isApprovedBeliever);
+  document.getElementById("pastor-nav-group")?.classList.toggle("hidden", !isStaff);
+  document.getElementById("super-admin-nav-group")?.classList.toggle("hidden", !(isStaff && profile.role === "SUPER_ADMIN"));
+  document.getElementById("believer-bottom-nav")?.classList.toggle("hidden", !isApprovedBeliever);
+
+  authScreen.classList.add("hidden");
+  appShell.classList.remove("hidden");
+
+  if (isStaff) {
+    subscribeChurchData();
+    actions.navigate("overview");
+  } else {
+    subscribeBelieverData();
+    actions.navigate(isApprovedBeliever ? "b-home" : "b-onboarding");
+  }
+}
+
 function bindShellControls() {
-  document.querySelectorAll(".nav-item").forEach((btn) => {
+  document.querySelectorAll(".nav-item, .bottom-nav-item").forEach((btn) => {
     btn.addEventListener("click", () => actions.navigate(btn.dataset.route));
   });
 
@@ -1458,16 +2477,38 @@ function bindShellControls() {
     if (e.target.id === "modal-root") closeModal();
   });
 
-  document.getElementById("btn-signout")?.addEventListener("click", async () => {
-    clearListeners();
-    await signOut(auth);
+  document.getElementById("btn-signout")?.addEventListener("click", () => actions.signOutNow());
+
+  document.getElementById("btn-toggle-auth-mode")?.addEventListener("click", () => {
+    const isSignup = state.ui.authMode !== "signup";
+    state.ui.authMode = isSignup ? "signup" : "signin";
+    showAuthError("");
+    document.getElementById("signup-name-field")?.classList.toggle("hidden", !isSignup);
+    const submitBtn = document.getElementById("btn-email-signin");
+    if (submitBtn) submitBtn.textContent = isSignup ? "Create Believer Account" : "Sign In";
+    const toggleBtn = document.getElementById("btn-toggle-auth-mode");
+    if (toggleBtn) toggleBtn.textContent = isSignup ? "Already have an account? Sign In" : "New Believer? Create an account";
   });
 
   document.getElementById("btn-google-signin")?.addEventListener("click", async () => {
     showAuthError("");
     try {
+      if (isIosStandalonePwa()) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = String(err?.code || "");
+      if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirErr) {
+          showAuthError(friendlyErrorMessage(redirErr, "Google Sign-In could not be completed. Please try again."));
+          return;
+        }
+      }
       showAuthError(friendlyErrorMessage(err, "Google Sign-In could not be completed. Please try again."));
     }
   });
@@ -1478,15 +2519,41 @@ function bindShellControls() {
     const email = document.getElementById("login-email").value.trim();
     const password = document.getElementById("login-password").value;
     try {
-      await signInWithEmailAndPassword(auth, email, password);
+      if (state.ui.authMode === "signup") {
+        const fullName = document.getElementById("login-fullname")?.value.trim() || "";
+        const cred = await createUserWithEmailAndPassword(auth, email, password);
+        if (fullName && cred.user) {
+          await updateProfile(cred.user, { displayName: fullName });
+        }
+      } else {
+        await signInWithEmailAndPassword(auth, email, password);
+      }
     } catch (err) {
-      showAuthError(friendlyErrorMessage(err, "Invalid email or password. Please try again."));
+      showAuthError(
+        friendlyErrorMessage(
+          err,
+          state.ui.authMode === "signup"
+            ? "Could not create account. Check your email or try a stronger password."
+            : "Invalid email or password. Please try again."
+        )
+      );
     }
   });
 }
 
+function registerPwaServiceWorker() {
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js").catch(() => {
+        /* ignore registration issues in restricted contexts */
+      });
+    });
+  }
+}
+
 function boot() {
   bindShellControls();
+  registerPwaServiceWorker();
 
   if (!isFirebaseConfigured) {
     const warn = document.getElementById("config-warning");
@@ -1497,6 +2564,11 @@ function boot() {
     document.getElementById("btn-email-signin").disabled = true;
     return;
   }
+
+  // Handle iOS Safari Google redirect result if returning from redirect sign-in
+  getRedirectResult(auth).catch((err) => {
+    if (err) showAuthError(friendlyErrorMessage(err, "Google Sign-In could not be completed."));
+  });
 
   // Pre-load public church branding (name & logo) for the sign-in screen
   getDoc(doc(db, "churches", DEFAULT_CHURCH_ID))
@@ -1516,6 +2588,9 @@ function boot() {
     if (!firebaseUser) {
       clearListeners();
       state.currentUserProfile = null;
+      state.believerMember = null;
+      state.believerFamily = null;
+      document.body.classList.remove("believer-mode");
       appShell.classList.add("hidden");
       authScreen.classList.remove("hidden");
       return;
@@ -1523,35 +2598,12 @@ function boot() {
 
     try {
       const profile = await resolveOrClaimPortalProfile(firebaseUser);
-      const allowed =
-        profile &&
-        (profile.role === "PASTOR" || profile.role === "SUPER_ADMIN") &&
-        profile.accountStatus === "APPROVED";
-
-      if (!allowed) {
+      if (!profile) {
         await signOut(auth);
-        showAuthError(
-          "Access denied. Only approved Pastors and Super Admins can sign into this Web Portal. Believers should use the GRACE AG mobile app."
-        );
+        showAuthError("Unable to load your profile. Please try signing in again.");
         return;
       }
-
-      state.currentUserProfile = profile;
-      state.churchId = profile.churchId || DEFAULT_CHURCH_ID;
-
-      document.getElementById("sidebar-role-badge").textContent = profile.role.replace(/_/g, " ");
-      document.getElementById("user-name").textContent = profile.displayName || firebaseUser.displayName || "Pastor";
-      document.getElementById("user-email").textContent = profile.email || firebaseUser.email || "";
-      document.getElementById("user-avatar").textContent = initials(profile.displayName || firebaseUser.email);
-      document.getElementById("topbar-church-id").textContent = state.churchId;
-      document
-        .getElementById("super-admin-nav-group")
-        .classList.toggle("hidden", profile.role !== "SUPER_ADMIN");
-
-      authScreen.classList.add("hidden");
-      appShell.classList.remove("hidden");
-      subscribeChurchData();
-      actions.navigate("overview");
+      activateSessionShell(profile, firebaseUser);
     } catch (err) {
       console.error(err);
       showAuthError(friendlyErrorMessage(err, "Sign-in verification failed. Please try again."));

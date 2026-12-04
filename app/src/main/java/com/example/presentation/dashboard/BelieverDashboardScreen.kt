@@ -56,8 +56,15 @@ import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -130,6 +137,7 @@ import com.example.core.model.ChurchConfig
 import com.example.core.model.DailyVerseConfig
 import com.example.core.model.Family
 import com.example.core.model.FamilyMemberEntry
+import com.example.core.model.FinanceCalendar
 import com.example.core.model.PastoralCareType
 import com.example.core.model.PaymentMethod
 import com.example.core.model.PaymentTransactionStatus
@@ -920,13 +928,28 @@ private fun BelieverHomeTab(
 
     // Latest Announcements
     item {
-      Text(
-        text = stringResource(id = R.string.announcements_title),
-        style = MaterialTheme.typography.titleMedium.copy(
-          fontWeight = FontWeight.Bold,
-          color = TextDeepNavy
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Text(
+          text = stringResource(id = R.string.announcements_title),
+          style = MaterialTheme.typography.titleMedium.copy(
+            fontWeight = FontWeight.Bold,
+            color = TextDeepNavy
+          )
         )
-      )
+        if (announcements.size > 3) {
+          Text(
+            text = "${announcements.size} notices",
+            style = MaterialTheme.typography.labelSmall.copy(
+              color = ClassicChurchBlue,
+              fontWeight = FontWeight.SemiBold
+            )
+          )
+        }
+      }
     }
 
     if (announcements.isEmpty()) {
@@ -958,7 +981,7 @@ private fun BelieverHomeTab(
       }
     }
 
-    items(announcements.take(3), key = { it.announcementId }) { ann ->
+    items(announcements.take(10), key = { it.announcementId }) { ann ->
       Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -982,10 +1005,22 @@ private fun BelieverHomeTab(
             Text(ann.publishDate, style = MaterialTheme.typography.labelSmall.copy(color = TextSlate))
           }
 
-          Spacer(modifier = Modifier.height(8.dp))
-
           val title = if (currentLanguage == LanguageManager.LANG_TAMIL && ann.titleTamil.isNotBlank()) ann.titleTamil else ann.titleEnglish
           val body = if (currentLanguage == LanguageManager.LANG_TAMIL && ann.bodyTamil.isNotBlank()) ann.bodyTamil else ann.bodyEnglish
+
+          if (com.example.core.util.AttachmentMediaHelper.hasAttachment(ann.imageUrl)) {
+            Spacer(modifier = Modifier.height(10.dp))
+            com.example.presentation.common.AttachmentImagePreview(
+              imageUrl = ann.imageUrl,
+              title = title,
+              height = 184.dp,
+              showStorageBadge = false,
+              canRemoveImage = false,
+              testTagPrefix = "believer_ann_${ann.announcementId}"
+            )
+          }
+
+          Spacer(modifier = Modifier.height(8.dp))
 
           Text(text = title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = TextDeepNavy))
           Spacer(modifier = Modifier.height(4.dp))
@@ -1566,6 +1601,17 @@ private fun BelieverEventsTab(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                   )
                 }
+                if (com.example.core.util.AttachmentMediaHelper.hasAttachment(event.imageUrl)) {
+                  Spacer(modifier = Modifier.height(10.dp))
+                  com.example.presentation.common.AttachmentImagePreview(
+                    imageUrl = event.imageUrl,
+                    title = title,
+                    height = 192.dp,
+                    showStorageBadge = false,
+                    canRemoveImage = false,
+                    testTagPrefix = "believer_event_${event.eventId}"
+                  )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(text = title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold, color = TextDeepNavy))
                 Spacer(modifier = Modifier.height(6.dp))
@@ -1736,12 +1782,31 @@ private fun BelieverProfileTab(
 
   val subscriptions by financeRepository.observeUserSubscriptions(userProfile.uid, startHouseholdFamilyId).collectAsState(initial = emptyList())
   val myOfferings by financeRepository.observeUserOfferings(userProfile.uid).collectAsState(initial = emptyList())
-  val currentMonthLabel = financeRepository.currentMonthYearLabel()
-  val mySub = subscriptions.firstOrNull { it.familyId == startHouseholdFamilyId && it.monthYear == currentMonthLabel }
-    ?: subscriptions.firstOrNull { it.familyId == startHouseholdFamilyId }
-    ?: subscriptions.firstOrNull { it.uid == userProfile.uid }
   val churchConfig by churchAdminRepository.observeChurchConfig(userProfile.churchId.ifBlank { "church_main" })
     .collectAsState(initial = ChurchConfig())
+
+  val currentMonthKey = remember { FinanceCalendar.currentMonthKey() }
+  var selectedMonthKey by remember { mutableStateOf(currentMonthKey) }
+  var showAllOfferings by remember { mutableStateOf(false) }
+  var showDueHistoryDialog by remember { mutableStateOf(false) }
+
+  val duesSummary = remember(subscriptions, startHouseholdFamilyId, churchConfig.monthlyDuesAmount) {
+    FinanceCalendar.summarizeHouseholdDues(
+      subscriptions = subscriptions,
+      familyId = startHouseholdFamilyId,
+      configuredDuesAmount = churchConfig.monthlyDuesAmount.coerceAtLeast(0.0)
+    )
+  }
+  val selectableMonthKeys = remember(duesSummary, currentMonthKey) {
+    (FinanceCalendar.recentSelectableMonthKeys(pastMonths = 11, futureMonths = 1) +
+      duesSummary.householdBills.mapNotNull { it.resolvedMonthKey().takeIf(String::isNotBlank) } +
+      selectedMonthKey)
+      .distinct()
+      .sortedDescending()
+  }
+  val selectedSub = remember(duesSummary, selectedMonthKey) {
+    duesSummary.householdBills.firstOrNull { it.resolvedMonthKey() == selectedMonthKey }
+  }
 
   var showConnectFamilyDialog by remember { mutableStateOf(false) }
   var showJoinFamilyDialog by remember { mutableStateOf(false) }
@@ -2585,6 +2650,7 @@ private fun BelieverProfileTab(
     // Recent Offerings & Verification Status
     if (myOfferings.isNotEmpty()) {
       item {
+        val visibleOfferings = if (showAllOfferings) myOfferings else myOfferings.take(3)
         Card(
           modifier = Modifier.fillMaxWidth().testTag("believer_offerings_history_card"),
           shape = RoundedCornerShape(18.dp),
@@ -2592,14 +2658,35 @@ private fun BelieverProfileTab(
           border = BorderStroke(1.dp, SoftBlueBorder)
         ) {
           Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(
-              text = "My Offering Submissions",
-              style = MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.Bold,
-                color = TextDeepNavy
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Text(
+                text = "My Offering Submissions (${myOfferings.size})",
+                style = MaterialTheme.typography.titleMedium.copy(
+                  fontWeight = FontWeight.Bold,
+                  color = TextDeepNavy
+                )
               )
-            )
-            myOfferings.take(3).forEach { tx ->
+              if (myOfferings.size > 3) {
+                OutlinedButton(
+                  onClick = { showAllOfferings = !showAllOfferings },
+                  border = BorderStroke(1.dp, SoftBlueBorder),
+                  shape = RoundedCornerShape(8.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                  Text(
+                    text = if (showAllOfferings) "Show Less" else "View All",
+                    color = ClassicChurchBlue,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 11.sp
+                  )
+                }
+              }
+            }
+            visibleOfferings.forEach { tx ->
               val (statusBg, statusFg, statusText) = when (tx.status) {
                 PaymentTransactionStatus.SUCCESS -> Triple(SuccessGreenContainer, SuccessGreen, "VERIFIED")
                 PaymentTransactionStatus.PENDING -> Triple(SoftAmberContainer, AccentAmber, "PENDING VERIFICATION")
@@ -2623,8 +2710,13 @@ private fun BelieverProfileTab(
                       style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                      text = "${tx.transactionDate} • Ref: ${tx.transactionReference.ifBlank { tx.receiptNumber }}",
+                      text = "${tx.transactionDate} • ${tx.paymentMethod.name.replace('_', ' ')}",
                       color = TextSlate,
+                      style = MaterialTheme.typography.labelSmall
+                    )
+                    Text(
+                      text = "Receipt/ID: ${tx.receiptNumber}${if (tx.transactionReference.isNotBlank()) " • Ref: ${tx.transactionReference}" else ""}",
+                      color = ClassicChurchBlue,
                       style = MaterialTheme.typography.labelSmall
                     )
                   }
@@ -2645,16 +2737,185 @@ private fun BelieverProfileTab(
       }
     }
 
-    // Family Monthly Subscription Section (One Monthly Subscription Per Family)
+    // Family Monthly Subscription Section (One Monthly Subscription Per Family + Month Switcher + Dues Check + History)
     item {
-      val displayAmount = (mySub?.amountDue ?: churchConfig.monthlyDuesAmount).coerceAtLeast(100.0)
-      val displayMonth = mySub?.monthYear?.ifBlank { currentMonthLabel } ?: currentMonthLabel
-      val isPaid = mySub?.status == SubscriptionStatus.PAID
-      val isPendingVerification = mySub?.status == SubscriptionStatus.PENDING_VERIFICATION
+      val configuredDues = churchConfig.monthlyDuesAmount.coerceAtLeast(0.0)
+      val displayAmount = (selectedSub?.amountDue ?: configuredDues).coerceAtLeast(0.0)
+      val displayMonth = selectedSub?.resolvedMonthYear()?.ifBlank { FinanceCalendar.monthYearFromKey(selectedMonthKey) }
+        ?: FinanceCalendar.monthYearFromKey(selectedMonthKey)
+      val isUnbilledPastMonth = selectedSub == null && selectedMonthKey < currentMonthKey
+      val effectiveStatus = selectedSub?.effectiveStatus() ?: when {
+        isUnbilledPastMonth -> SubscriptionStatus.PENDING
+        displayAmount <= 0.0 -> SubscriptionStatus.WAIVED
+        selectedMonthKey == currentMonthKey && FinanceCalendar.dayOfMonth() > FinanceCalendar.DUE_DAY_OF_MONTH -> SubscriptionStatus.OVERDUE
+        else -> SubscriptionStatus.PENDING
+      }
+      val isPaid = effectiveStatus == SubscriptionStatus.PAID
+      val isWaived = effectiveStatus == SubscriptionStatus.WAIVED
+      val isPendingVerification = effectiveStatus == SubscriptionStatus.PENDING_VERIFICATION
+      val isOverdue = effectiveStatus == SubscriptionStatus.OVERDUE
+
       val (badgeBg, badgeFg, badgeLabel) = when {
         isPaid -> Triple(SuccessGreenContainer, SuccessGreen, "PAID")
+        isWaived -> Triple(SoftBlueContainer, ClassicChurchBlue, "WAIVED")
         isPendingVerification -> Triple(SoftAmberContainer, AccentAmber, "PENDING VERIFICATION")
-        else -> Triple(ErrorRedContainer, ErrorRed, mySub?.status?.name ?: SubscriptionStatus.PENDING.name)
+        isUnbilledPastMonth -> Triple(CleanBackground, TextSlate, "NO BILL ISSUED")
+        isOverdue -> Triple(ErrorRedContainer, ErrorRed, "OVERDUE")
+        else -> Triple(SoftAmberContainer, AccentAmber, "PENDING")
+      }
+
+      if (showDueHistoryDialog) {
+        AlertDialog(
+          onDismissRequest = { showDueHistoryDialog = false },
+          containerColor = SurfaceWhite,
+          title = {
+            Column {
+              Text(
+                text = "Monthly Due History",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = TextDeepNavy)
+              )
+              Text(
+                text = "$familyName • Paid: ${duesSummary.paidCount} • Due Now: ₹${duesSummary.totalOutstandingAmount.toInt()}",
+                style = MaterialTheme.typography.labelSmall.copy(
+                  color = if (duesSummary.overdueBillsCount > 0) ErrorRed else ClassicChurchBlue,
+                  fontWeight = FontWeight.Bold
+                )
+              )
+            }
+          },
+          text = {
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 380.dp)
+                .verticalScroll(rememberScrollState()),
+              verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              val hasCurrentInHistory = duesSummary.householdBills.any { it.resolvedMonthKey() == currentMonthKey }
+              if (!hasCurrentInHistory && configuredDues > 0.0) {
+                Surface(
+                  shape = RoundedCornerShape(10.dp),
+                  color = SoftAmberContainer,
+                  border = BorderStroke(1.dp, AccentAmber),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                      selectedMonthKey = currentMonthKey
+                      subscriptionError = null
+                      showDueHistoryDialog = false
+                    }
+                ) {
+                  Row(
+                    modifier = Modifier.fillMaxWidth().padding(10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                  ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                      Text(
+                        text = "${FinanceCalendar.monthYearFromKey(currentMonthKey)} • ₹${configuredDues.toInt()}",
+                        fontWeight = FontWeight.Bold,
+                        color = TextDeepNavy,
+                        style = MaterialTheme.typography.bodySmall
+                      )
+                      Text(
+                        text = "Due: ${FinanceCalendar.dueDateForMonthKey(currentMonthKey)} • Tap to pay",
+                        style = MaterialTheme.typography.labelSmall.copy(color = AccentAmber)
+                      )
+                    }
+                    Surface(shape = RoundedCornerShape(4.dp), color = SurfaceWhite) {
+                      Text(
+                        text = if (FinanceCalendar.dayOfMonth() > FinanceCalendar.DUE_DAY_OF_MONTH) "OVERDUE" else "DUE NOW",
+                        color = if (FinanceCalendar.dayOfMonth() > FinanceCalendar.DUE_DAY_OF_MONTH) ErrorRed else AccentAmber,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 10.sp,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                      )
+                    }
+                  }
+                }
+              }
+
+              if (duesSummary.householdBills.isEmpty() && configuredDues <= 0.0) {
+                Text("No monthly subscription history yet.", color = TextSlate, style = MaterialTheme.typography.bodySmall)
+              } else {
+                duesSummary.householdBills.forEach { bill ->
+                  val eff = bill.effectiveStatus()
+                  val (rowBg, rowFg, rowLabel) = when (eff) {
+                    SubscriptionStatus.PAID -> Triple(SuccessGreenContainer, SuccessGreen, "PAID")
+                    SubscriptionStatus.WAIVED -> Triple(SoftBlueContainer, ClassicChurchBlue, "WAIVED")
+                    SubscriptionStatus.PENDING_VERIFICATION -> Triple(SoftAmberContainer, AccentAmber, "VERIFYING")
+                    SubscriptionStatus.OVERDUE -> Triple(ErrorRedContainer, ErrorRed, "OVERDUE")
+                    SubscriptionStatus.PENDING -> Triple(SoftAmberContainer, AccentAmber, "PENDING")
+                  }
+                  Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = CleanBackground,
+                    border = BorderStroke(1.dp, if (eff == SubscriptionStatus.OVERDUE) ErrorRed else SoftBlueBorder),
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .clickable {
+                        val key = bill.resolvedMonthKey()
+                        if (key.isNotBlank()) selectedMonthKey = key
+                        subscriptionError = null
+                        showDueHistoryDialog = false
+                      }
+                  ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                      Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                      ) {
+                        Text(
+                          text = "${bill.resolvedMonthYear()} • ₹${bill.amountDue.toInt()}",
+                          fontWeight = FontWeight.Bold,
+                          color = TextDeepNavy,
+                          style = MaterialTheme.typography.bodySmall
+                        )
+                        Surface(shape = RoundedCornerShape(4.dp), color = rowBg) {
+                          Text(
+                            text = rowLabel,
+                            color = rowFg,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                          )
+                        }
+                      }
+                      when (eff) {
+                        SubscriptionStatus.PAID -> Text(
+                          text = "Receipt: ${bill.receiptNumber} • Paid ${bill.paidDate} by ${bill.paidByName.ifBlank { member.fullName }}",
+                          style = MaterialTheme.typography.labelSmall.copy(color = SuccessGreen)
+                        )
+                        SubscriptionStatus.WAIVED -> Text(
+                          text = "${bill.paidByName.ifBlank { "Waived by church office" }} (${bill.paidDate})",
+                          style = MaterialTheme.typography.labelSmall.copy(color = ClassicChurchBlue)
+                        )
+                        SubscriptionStatus.PENDING_VERIFICATION -> Text(
+                          text = "Submitted by ${bill.paidByName.ifBlank { member.fullName }} • Ref: ${bill.transactionReference.ifBlank { bill.receiptNumber }}",
+                          style = MaterialTheme.typography.labelSmall.copy(color = AccentAmber)
+                        )
+                        else -> Text(
+                          text = "Due: ${bill.dueDate} • Tap to open & pay",
+                          style = MaterialTheme.typography.labelSmall.copy(color = if (eff == SubscriptionStatus.OVERDUE) ErrorRed else TextSlate)
+                        )
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          confirmButton = {
+            Button(
+              onClick = { showDueHistoryDialog = false },
+              colors = ButtonDefaults.buttonColors(containerColor = ClassicChurchBlue, contentColor = TextWhite),
+              shape = RoundedCornerShape(8.dp)
+            ) {
+              Text("Close", color = TextWhite, fontWeight = FontWeight.Bold)
+            }
+          }
+        )
       }
 
       Card(
@@ -2663,9 +2924,9 @@ private fun BelieverProfileTab(
           .testTag("family_subscription_card"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-        border = BorderStroke(1.dp, SoftBlueBorder)
+        border = BorderStroke(1.dp, if (duesSummary.overdueBillsCount > 0) ErrorRed else SoftBlueBorder)
       ) {
-        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
           Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2702,6 +2963,172 @@ private fun BelieverProfileTab(
             }
           }
 
+          // Outstanding Dues Check Banner
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = when {
+              duesSummary.overdueBillsCount > 0 -> ErrorRedContainer
+              duesSummary.totalOutstandingAmount > 0.0 -> SoftAmberContainer
+              else -> SuccessGreenContainer
+            },
+            border = BorderStroke(
+              1.dp,
+              when {
+                duesSummary.overdueBillsCount > 0 -> ErrorRed
+                duesSummary.totalOutstandingAmount > 0.0 -> AccentAmber
+                else -> SuccessGreen
+              }
+            ),
+            modifier = Modifier.fillMaxWidth().testTag("dues_check_banner")
+          ) {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(12.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = when {
+                    duesSummary.overdueBillsCount > 0 ->
+                      "Overdue Dues: ₹${duesSummary.totalOutstandingAmount.toInt()} (${duesSummary.outstandingMonthKeys.size} month${if (duesSummary.outstandingMonthKeys.size == 1) "" else "s"})"
+                    duesSummary.totalOutstandingAmount > 0.0 ->
+                      "Pending Due: ₹${duesSummary.totalOutstandingAmount.toInt()} (${duesSummary.outstandingMonthKeys.size} month${if (duesSummary.outstandingMonthKeys.size == 1) "" else "s"})"
+                    duesSummary.pendingVerificationCount > 0 ->
+                      "Dues Paid / Pending Pastor Verification"
+                    else -> "No Outstanding Dues"
+                  },
+                  style = MaterialTheme.typography.labelMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = when {
+                      duesSummary.overdueBillsCount > 0 -> ErrorRed
+                      duesSummary.totalOutstandingAmount > 0.0 -> AccentAmber
+                      else -> SuccessGreen
+                    }
+                  )
+                )
+                val oldestDueKey = duesSummary.outstandingMonthKeys.firstOrNull()
+                if (oldestDueKey != null && oldestDueKey != selectedMonthKey) {
+                  Text(
+                    text = "Next due: ${FinanceCalendar.monthYearFromKey(oldestDueKey)}",
+                    style = MaterialTheme.typography.labelSmall.copy(color = TextDeepNavy)
+                  )
+                }
+              }
+              val oldestDueKey = duesSummary.outstandingMonthKeys.firstOrNull()
+              if (oldestDueKey != null && oldestDueKey != selectedMonthKey) {
+                OutlinedButton(
+                  onClick = {
+                    selectedMonthKey = oldestDueKey
+                    subscriptionError = null
+                  },
+                  border = BorderStroke(1.dp, ClassicChurchBlue),
+                  shape = RoundedCornerShape(8.dp),
+                  contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                  Text("Pay Due", color = ClassicChurchBlue, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                }
+              }
+            }
+          }
+
+          // Month Switcher Bar
+          Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = CleanBackground,
+            border = BorderStroke(1.dp, SoftBlueBorder),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                IconButton(
+                  onClick = {
+                    selectedMonthKey = FinanceCalendar.shiftMonthKey(selectedMonthKey, -1)
+                    subscriptionError = null
+                  },
+                  modifier = Modifier.size(48.dp).testTag("prev_month_button")
+                ) {
+                  Icon(imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous Month", tint = ClassicChurchBlue)
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                  Text(
+                    text = displayMonth,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = TextDeepNavy)
+                  )
+                  Text(
+                    text = if (selectedMonthKey == currentMonthKey) "Current Month" else if (selectedMonthKey > currentMonthKey) "Advance Month" else "Past Month",
+                    style = MaterialTheme.typography.labelSmall.copy(color = ClassicChurchBlue)
+                  )
+                }
+                IconButton(
+                  onClick = {
+                    selectedMonthKey = FinanceCalendar.shiftMonthKey(selectedMonthKey, 1)
+                    subscriptionError = null
+                  },
+                  modifier = Modifier.size(48.dp).testTag("next_month_button")
+                ) {
+                  Icon(imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next Month", tint = ClassicChurchBlue)
+                }
+              }
+
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                selectableMonthKeys.forEach { mKey ->
+                  val chipBill = duesSummary.householdBills.firstOrNull { it.resolvedMonthKey() == mKey }
+                  val chipEff = chipBill?.effectiveStatus()
+                  val isChipSelected = selectedMonthKey == mKey
+                  val chipLabel = buildString {
+                    append(FinanceCalendar.shortMonthLabelFromKey(mKey))
+                    if (chipEff == SubscriptionStatus.PAID) append(" ✓")
+                    else if (chipEff == SubscriptionStatus.OVERDUE) append(" !")
+                  }
+                  Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = when {
+                      isChipSelected -> ClassicChurchBlue
+                      chipEff == SubscriptionStatus.OVERDUE -> ErrorRedContainer
+                      chipEff == SubscriptionStatus.PAID -> SuccessGreenContainer
+                      else -> SurfaceWhite
+                    },
+                    border = BorderStroke(
+                      1.dp,
+                      when {
+                        isChipSelected -> ClassicChurchBlue
+                        chipEff == SubscriptionStatus.OVERDUE -> ErrorRed
+                        else -> SoftBlueBorder
+                      }
+                    ),
+                    modifier = Modifier.clickable {
+                      selectedMonthKey = mKey
+                      subscriptionError = null
+                    }
+                  ) {
+                    Text(
+                      text = chipLabel,
+                      style = MaterialTheme.typography.labelSmall.copy(
+                        color = when {
+                          isChipSelected -> TextWhite
+                          chipEff == SubscriptionStatus.OVERDUE -> ErrorRed
+                          chipEff == SubscriptionStatus.PAID -> SuccessGreen
+                          else -> TextDeepNavy
+                        },
+                        fontWeight = FontWeight.Bold
+                      ),
+                      modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                  }
+                }
+              }
+            }
+          }
+
           Text(
             text = "Household: $familyName ($householdMembersCount member${if (householdMembersCount == 1) "" else "s"})",
             style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
@@ -2714,8 +3141,23 @@ private fun BelieverProfileTab(
             )
           )
 
+          if (selectedSub?.rejectionReason?.isNotBlank() == true) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = ErrorRedContainer,
+              border = BorderStroke(1.dp, ErrorRed),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Text(
+                text = "Returned by Pastor/Admin: ${selectedSub.rejectionReason}",
+                style = MaterialTheme.typography.labelSmall.copy(color = ErrorRed, fontWeight = FontWeight.SemiBold),
+                modifier = Modifier.padding(10.dp)
+              )
+            }
+          }
+
           if (isPaid) {
-            val paidSub = mySub!!
+            val paidSub = selectedSub!!
             Surface(
               shape = RoundedCornerShape(10.dp),
               color = SuccessGreenContainer,
@@ -2737,8 +3179,21 @@ private fun BelieverProfileTab(
                 )
               }
             }
+          } else if (isWaived) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = SoftBlueContainer,
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Text(
+                text = selectedSub?.paidByName?.ifBlank { null }
+                  ?: "No monthly dues required for $displayMonth.",
+                style = MaterialTheme.typography.labelSmall.copy(color = ClassicChurchBlue, fontWeight = FontWeight.Bold),
+                modifier = Modifier.padding(12.dp)
+              )
+            }
           } else if (isPendingVerification) {
-            val pendingSub = mySub!!
+            val pendingSub = selectedSub!!
             Surface(
               shape = RoundedCornerShape(10.dp),
               color = SoftAmberContainer,
@@ -2762,7 +3217,34 @@ private fun BelieverProfileTab(
                 )
               }
             }
+          } else if (displayAmount <= 0.0) {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = CleanBackground,
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Text(
+                text = "Monthly subscription amount is currently ₹0 for $displayMonth.",
+                style = MaterialTheme.typography.labelSmall.copy(color = TextSlate),
+                modifier = Modifier.padding(12.dp)
+              )
+            }
           } else {
+            if (isUnbilledPastMonth) {
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = CleanBackground,
+                border = BorderStroke(1.dp, SoftBlueBorder),
+                modifier = Modifier.fillMaxWidth()
+              ) {
+                Text(
+                  text = "No bill was issued for $displayMonth. You can still submit a catch-up payment below if needed.",
+                  style = MaterialTheme.typography.labelSmall.copy(color = TextSlate),
+                  modifier = Modifier.padding(10.dp)
+                )
+              }
+            }
+
             Text(
               text = "Select Payment Method",
               style = MaterialTheme.typography.labelMedium.copy(
@@ -2893,7 +3375,7 @@ private fun BelieverProfileTab(
                   modifier = Modifier.fillMaxWidth()
                 ) {
                   Text(
-                    text = "Pay ₹${displayAmount.toInt()} in cash at the church office. Submitting will mark your family bill as Pending Verification until Pastor/Admin confirms receipt.",
+                    text = "Pay ₹${displayAmount.toInt()} in cash at the church office. Submitting will mark your family bill for $displayMonth as Pending Verification until Pastor/Admin confirms receipt.",
                     color = TextSlate,
                     style = MaterialTheme.typography.labelSmall,
                     modifier = Modifier.padding(10.dp)
@@ -2952,8 +3434,8 @@ private fun BelieverProfileTab(
                 isPayingSubscription = true
                 coroutineScope.launch {
                   val res = financeRepository.submitFamilySubscriptionPayment(
-                    existingSubscriptionId = mySub?.subscriptionId,
-                    familyId = familyId,
+                    existingSubscriptionId = selectedSub?.subscriptionId,
+                    familyId = startHouseholdFamilyId,
                     familyName = familyName,
                     familyMemberCount = householdMembersCount,
                     payerUid = userProfile.uid,
@@ -2962,12 +3444,14 @@ private fun BelieverProfileTab(
                     amountDue = displayAmount,
                     paymentMethod = selectedPaymentMethod,
                     transactionReference = subscriptionReference,
-                    churchId = userProfile.churchId.ifBlank { "church_main" }
+                    churchId = userProfile.churchId.ifBlank { "church_main" },
+                    targetMonthKey = selectedMonthKey,
+                    targetMonthYear = displayMonth
                   )
                   isPayingSubscription = false
                   res.onSuccess {
                     subscriptionReference = ""
-                    Toast.makeText(context, "Submitted for Pastor verification!", Toast.LENGTH_LONG).show()
+                    Toast.makeText(context, "Submitted $displayMonth payment for verification!", Toast.LENGTH_LONG).show()
                   }.onFailure { err ->
                     subscriptionError = com.example.core.util.FriendlyErrorMessage.from(err, "Unable to submit payment proof. Please try again.")
                   }
@@ -2983,14 +3467,109 @@ private fun BelieverProfileTab(
             ) {
               val ctaText = when {
                 isPayingSubscription -> "Submitting..."
-                selectedPaymentMethod == PaymentMethod.CASH_OFFLINE -> "Request Cash Verification (₹${displayAmount.toInt()})"
-                else -> "Submit Payment Proof (₹${displayAmount.toInt()})"
+                selectedPaymentMethod == PaymentMethod.CASH_OFFLINE -> "Request Cash Verification for $displayMonth (₹${displayAmount.toInt()})"
+                else -> "Submit Payment Proof for $displayMonth (₹${displayAmount.toInt()})"
               }
               Text(
                 text = ctaText,
                 color = TextWhite,
                 fontWeight = FontWeight.Bold
               )
+            }
+          }
+
+          HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(top = 4.dp))
+
+          // Monthly Due History Section (compact recent list + Full History Modal trigger)
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = "Monthly Due History (${duesSummary.householdBills.size})",
+              style = MaterialTheme.typography.titleSmall.copy(
+                fontWeight = FontWeight.Bold,
+                color = TextDeepNavy
+              )
+            )
+            OutlinedButton(
+              onClick = { showDueHistoryDialog = true },
+              border = BorderStroke(1.dp, SoftBlueBorder),
+              shape = RoundedCornerShape(8.dp),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+              modifier = Modifier.testTag("view_monthly_due_history_button")
+            ) {
+              Icon(imageVector = Icons.Default.History, contentDescription = null, tint = ClassicChurchBlue, modifier = Modifier.size(14.dp))
+              Spacer(modifier = Modifier.width(4.dp))
+              Text("Full History", color = ClassicChurchBlue, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+            }
+          }
+
+          if (duesSummary.householdBills.isEmpty()) {
+            Text(
+              text = "No past monthly due records yet. Payments you submit or bills issued by the church will appear here by month.",
+              style = MaterialTheme.typography.labelSmall.copy(color = TextSlate)
+            )
+          } else {
+            duesSummary.householdBills.take(4).forEach { hist ->
+              val eff = hist.effectiveStatus()
+              val (hBg, hFg, hLabel) = when (eff) {
+                SubscriptionStatus.PAID -> Triple(SuccessGreenContainer, SuccessGreen, "PAID")
+                SubscriptionStatus.WAIVED -> Triple(SoftBlueContainer, ClassicChurchBlue, "WAIVED")
+                SubscriptionStatus.PENDING_VERIFICATION -> Triple(SoftAmberContainer, AccentAmber, "VERIFYING")
+                SubscriptionStatus.OVERDUE -> Triple(ErrorRedContainer, ErrorRed, "OVERDUE")
+                SubscriptionStatus.PENDING -> Triple(SoftAmberContainer, AccentAmber, "PENDING")
+              }
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = CleanBackground,
+                border = BorderStroke(
+                  1.dp,
+                  if (hist.resolvedMonthKey() == selectedMonthKey) ClassicChurchBlue else SoftBlueBorder
+                ),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clickable {
+                    val key = hist.resolvedMonthKey()
+                    if (key.isNotBlank()) selectedMonthKey = key
+                    subscriptionError = null
+                  }
+              ) {
+                Row(
+                  modifier = Modifier.fillMaxWidth().padding(10.dp),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                  verticalAlignment = Alignment.CenterVertically
+                ) {
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = "${hist.resolvedMonthYear()} • ₹${hist.amountDue.toInt()}",
+                      fontWeight = FontWeight.Bold,
+                      color = TextDeepNavy,
+                      style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                      text = when (eff) {
+                        SubscriptionStatus.PAID -> "Paid ${hist.paidDate} • ${hist.receiptNumber}"
+                        SubscriptionStatus.WAIVED -> hist.paidByName.ifBlank { "Waived by church" }
+                        SubscriptionStatus.PENDING_VERIFICATION -> "Ref: ${hist.transactionReference.ifBlank { hist.receiptNumber }}"
+                        else -> "Due: ${hist.dueDate}"
+                      },
+                      color = if (eff == SubscriptionStatus.OVERDUE) ErrorRed else TextSlate,
+                      style = MaterialTheme.typography.labelSmall
+                    )
+                  }
+                  Surface(shape = RoundedCornerShape(6.dp), color = hBg) {
+                    Text(
+                      text = hLabel,
+                      color = hFg,
+                      fontWeight = FontWeight.Bold,
+                      fontSize = 10.sp,
+                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                  }
+                }
+              }
             }
           }
         }

@@ -39,7 +39,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.core.model.ChurchEvent
 import com.example.core.model.EventCategory
+import com.example.core.util.FriendlyErrorMessage
 import com.example.data.event.ChurchEventRepository
+import com.example.presentation.common.AttachmentPickerSection
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.SoftBlueBorder
@@ -56,7 +58,8 @@ fun CreateOrEditEventDialog(
   existingEvent: ChurchEvent?,
   isTamil: Boolean,
   churchEventRepository: ChurchEventRepository,
-  onDismiss: () -> Unit
+  onDismiss: () -> Unit,
+  churchId: String = "church_main"
 ) {
   val coroutineScope = rememberCoroutineScope()
   val isEdit = existingEvent != null
@@ -75,6 +78,9 @@ fun CreateOrEditEventDialog(
   var descEn by remember { mutableStateOf(existingEvent?.descriptionEnglish ?: "") }
   var descTa by remember { mutableStateOf(existingEvent?.descriptionTamil ?: "") }
   var isRsvpRequired by remember { mutableStateOf(existingEvent?.isRsvpRequired ?: true) }
+  var imageUrl by remember { mutableStateOf(existingEvent?.imageUrl ?: "") }
+  var attachmentError by remember { mutableStateOf<String?>(null) }
+  var isSaving by remember { mutableStateOf(false) }
   var errorMsg by remember { mutableStateOf<String?>(null) }
 
   val fieldColors = OutlinedTextFieldDefaults.colors(
@@ -300,6 +306,15 @@ fun CreateOrEditEventDialog(
           )
         }
 
+        AttachmentPickerSection(
+          imageUrl = imageUrl,
+          onImageUrlChanged = {
+            imageUrl = it
+            errorMsg = null
+          },
+          onValidationErrorChanged = { attachmentError = it }
+        )
+
         if (!errorMsg.isNullOrBlank()) {
           Spacer(modifier = Modifier.height(2.dp))
           Text(
@@ -323,11 +338,17 @@ fun CreateOrEditEventDialog(
             }
             return@Button
           }
+          if (attachmentError != null) {
+            errorMsg = attachmentError
+            return@Button
+          }
           val parsedCapacity = capacityText.toIntOrNull()?.coerceIn(1, 10000) ?: 150
+          isSaving = true
+          errorMsg = null
           coroutineScope.launch {
             val target = ChurchEvent(
               eventId = existingEvent?.eventId ?: "",
-              churchId = existingEvent?.churchId ?: "church_main",
+              churchId = existingEvent?.churchId ?: churchId,
               titleEnglish = titleEn.trim(),
               titleTamil = titleTa.trim().ifBlank { titleEn.trim() },
               descriptionEnglish = descEn.trim().ifBlank { "Church worship and fellowship gathering." },
@@ -344,25 +365,40 @@ fun CreateOrEditEventDialog(
               attendeeIds = existingEvent?.attendeeIds ?: emptyList(),
               isRegisteredByCurrentUser = existingEvent?.isRegisteredByCurrentUser ?: false,
               organizer = organizer.trim().ifBlank { "Pastoral Ministry Team" },
-              category = category
+              category = category,
+              imageUrl = imageUrl,
+              createdAtMillis = existingEvent?.createdAtMillis ?: System.currentTimeMillis()
             )
-            if (isEdit) {
+            val result = if (isEdit) {
               churchEventRepository.updateEvent(target)
             } else {
-              churchEventRepository.createEvent(target)
+              churchEventRepository.createEvent(target).map { Unit }
             }
-            onDismiss()
+            isSaving = false
+            if (result.isSuccess) {
+              onDismiss()
+            } else {
+              errorMsg = FriendlyErrorMessage.from(
+                result.exceptionOrNull(),
+                if (isTamil) "நிகழ்வைச் சேமிக்க முடியவில்லை. மீண்டும் முயற்சிக்கவும்." else "Could not save event. Please try again."
+              )
+            }
           }
         },
+        enabled = !isSaving && attachmentError == null,
         shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(
           containerColor = ClassicChurchBlue,
           contentColor = TextWhite
         ),
-        modifier = Modifier.testTag("save_event_button")
+        modifier = Modifier
+          .heightIn(min = 48.dp)
+          .testTag("save_event_button")
       ) {
         Text(
           text = when {
+            isSaving && isTamil -> "சேமிக்கிறது..."
+            isSaving -> "Saving..."
             isEdit && isTamil -> "சேமி"
             isEdit -> "Save Changes"
             isTamil -> "உருவாக்கு"
@@ -376,12 +412,14 @@ fun CreateOrEditEventDialog(
     dismissButton = {
       OutlinedButton(
         onClick = onDismiss,
+        enabled = !isSaving,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, SoftBlueBorder),
         colors = ButtonDefaults.outlinedButtonColors(
           containerColor = SurfaceWhite,
           contentColor = TextDeepNavy
-        )
+        ),
+        modifier = Modifier.heightIn(min = 48.dp)
       ) {
         Text(
           text = if (isTamil) "ரத்து" else "Cancel",

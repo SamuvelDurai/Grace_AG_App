@@ -40,7 +40,7 @@ object CsvExportHelper {
   ): String {
     val sb = StringBuilder()
     sb.appendLine("=== VOLUNTARY OFFERINGS ===")
-    sb.appendLine("Receipt No,Donor Name,Membership ID,Category,Amount (INR),Method,Date,Note")
+    sb.appendLine("Receipt No,Donor Name,Membership ID,Category,Amount (INR),Method,Status,Transaction Ref,Date,Note")
     offerings.forEach { o ->
       sb.appendLine(
         listOf(
@@ -50,6 +50,8 @@ object CsvExportHelper {
           o.category.name,
           o.amount.toInt().toString(),
           o.paymentMethod.name,
+          o.status.name,
+          o.transactionReference,
           o.transactionDate,
           o.note
         ).joinToString(",") { escapeCsv(it) }
@@ -57,8 +59,8 @@ object CsvExportHelper {
     }
     sb.appendLine()
     sb.appendLine("=== FAMILY MONTHLY SUBSCRIPTION DUES ===")
-    sb.appendLine("Family Name,Family ID,Members,Head Member,Membership ID,Month,Amount Due,Amount Paid,Status,Due Date,Paid Date,Paid By,Receipt")
-    subscriptions.forEach { s ->
+    sb.appendLine("Family Name,Family ID,Members,Head Member,Membership ID,Month,Month Key,Amount Due,Amount Paid,Status,Due Date,Paid Date,Paid By,Method,Transaction Ref,Receipt")
+    subscriptions.sortedByDescending { it.resolvedMonthKey() }.forEach { s ->
       sb.appendLine(
         listOf(
           s.familyName.ifBlank { s.memberName },
@@ -66,13 +68,16 @@ object CsvExportHelper {
           s.familyMemberCount.coerceAtLeast(1).toString(),
           s.memberName,
           s.membershipId,
-          s.monthYear,
+          s.resolvedMonthYear(),
+          s.resolvedMonthKey(),
           s.amountDue.toInt().toString(),
           s.amountPaid.toInt().toString(),
-          s.status.name,
+          s.effectiveStatus().name,
           s.dueDate,
           s.paidDate,
           s.paidByName.ifBlank { s.memberName },
+          s.paymentMethod,
+          s.transactionReference,
           s.receiptNumber
         ).joinToString(",") { escapeCsv(it) }
       )

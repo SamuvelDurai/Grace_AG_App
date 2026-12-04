@@ -265,9 +265,16 @@ fun OfferingPaymentDialog(
         Text("Offering Amount (₹)", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, color = TextDeepNavy))
         OutlinedTextField(
           value = amountText,
-          onValueChange = { amountText = it.filter { char -> char.isDigit() }; paymentError = null },
+          onValueChange = {
+            amountText = it.filter { char -> char.isDigit() }.take(8)
+            paymentError = null
+          },
           modifier = Modifier.fillMaxWidth().testTag("offering_amount_input"),
           shape = RoundedCornerShape(12.dp),
+          singleLine = true,
+          keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+            keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+          ),
           prefix = { Text("₹ ", fontWeight = FontWeight.Bold, color = ClassicChurchBlue) },
           colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = ClassicChurchBlue,
@@ -509,6 +516,10 @@ fun OfferingPaymentDialog(
               paymentError = "Enter a valid offering amount."
               return@Button
             }
+            if (amountVal > com.example.core.model.FinanceCalendar.MAX_OFFERING_AMOUNT) {
+              paymentError = "Maximum single offering amount is ₹1,00,00,000."
+              return@Button
+            }
             if (selectedMethod != PaymentMethod.CASH_OFFLINE && referenceText.trim().length < 6) {
               paymentError = "Please transfer the amount first and enter your Transaction / UTR Reference ID (min 6 characters)."
               return@Button
@@ -537,7 +548,7 @@ fun OfferingPaymentDialog(
           modifier = Modifier.fillMaxWidth().height(50.dp).testTag("confirm_offering_button"),
           shape = RoundedCornerShape(12.dp),
           colors = ButtonDefaults.buttonColors(containerColor = ClassicChurchBlue),
-          enabled = !isProcessing && (amountText.toDoubleOrNull() ?: 0.0) > 0.0
+          enabled = !isProcessing && (amountText.toDoubleOrNull() ?: 0.0) in 1.0..com.example.core.model.FinanceCalendar.MAX_OFFERING_AMOUNT
         ) {
           Text(
             text = buttonText,

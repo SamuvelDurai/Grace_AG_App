@@ -348,22 +348,37 @@ class FamilyRepository(private val db: FirebaseFirestore) {
 
     val promoteToHead = makeHead || cleanRole.equals("Head", ignoreCase = true)
     val previousHeadUid = existing.headUid
+    val targetNameNorm = targetMember.fullName.trim()
+    val targetPhoneDigits = targetMember.phoneNumber.filter { it.isDigit() }.takeLast(10)
+    val matchedManualEntry = existing.dependentMembers.firstOrNull { entry ->
+      entry.linkedUid.isBlank() && (
+        (targetNameNorm.isNotBlank() && entry.name.trim().equals(targetNameNorm, ignoreCase = true)) ||
+          (targetPhoneDigits.length >= 10 && entry.phoneNumber.filter { it.isDigit() }.takeLast(10) == targetPhoneDigits)
+        )
+    }
+    val effectiveRole = when {
+      promoteToHead -> "Head"
+      cleanRole.equals("Family Member", ignoreCase = true) && !matchedManualEntry?.relationship.isNullOrBlank() ->
+        matchedManualEntry!!.relationship.trim()
+      else -> cleanRole
+    }
     val targetEntry = FamilyMemberEntry(
       id = "linked_${targetMember.uid}",
-      name = targetMember.fullName.ifBlank { "Church Member" },
-      relationship = if (promoteToHead) "Head" else cleanRole,
-      dateOfBirth = targetMember.dateOfBirth,
-      gender = targetMember.gender,
-      baptismStatus = targetMember.baptismStatus.ifBlank { "NOT_BAPTIZED" },
-      phoneNumber = targetMember.phoneNumber,
+      name = targetMember.fullName.ifBlank { matchedManualEntry?.name ?: "Church Member" },
+      relationship = effectiveRole,
+      dateOfBirth = targetMember.dateOfBirth.ifBlank { matchedManualEntry?.dateOfBirth ?: "" },
+      gender = targetMember.gender.ifBlank { matchedManualEntry?.gender ?: "" },
+      baptismStatus = targetMember.baptismStatus.ifBlank { matchedManualEntry?.baptismStatus ?: "NOT_BAPTIZED" },
+      phoneNumber = targetMember.phoneNumber.ifBlank { matchedManualEntry?.phoneNumber ?: "" },
       linkedUid = targetMember.uid,
-      membershipId = targetMember.membershipId,
-      profilePhotoUrl = targetMember.profilePhotoUrl
+      membershipId = targetMember.membershipId.ifBlank { matchedManualEntry?.membershipId ?: "" },
+      profilePhotoUrl = targetMember.profilePhotoUrl.ifBlank { matchedManualEntry?.profilePhotoUrl ?: "" }
     )
 
     val baseList = existing.dependentMembers
       .filterNot {
         it.linkedUid == targetMember.uid ||
+          (matchedManualEntry != null && it.id == matchedManualEntry.id) ||
           (targetMember.membershipId.isNotBlank() && it.membershipId == targetMember.membershipId) ||
           (promoteToHead && it.relationship.equals("Head", ignoreCase = true) && it.linkedUid != targetMember.uid)
       }
@@ -1051,15 +1066,35 @@ class FamilyRepository(private val db: FirebaseFirestore) {
     monthlyDuesAmount: Double? = null
   ): Result<Family> = runCatching {
     val existing = getFamilyById(familyId) ?: Family(familyId = familyId)
-    val updated = existing.copy(
-      sharedSubscriptionStatus = status,
-      lastSubscriptionId = subscriptionId.ifBlank { existing.lastSubscriptionId },
-      lastPaidMonthYear = monthYear.ifBlank { existing.lastPaidMonthYear },
-      lastPaidDate = paidDate.ifBlank { existing.lastPaidDate },
-      lastPaidByUid = paidByUid.ifBlank { existing.lastPaidByUid },
-      lastPaidByName = paidByName.ifBlank { existing.lastPaidByName },
-      monthlyDuesAmount = monthlyDuesAmount ?: existing.monthlyDuesAmount
+    val incomingKey = com.example.core.model.FinanceCalendar.resolveMonthKey(
+      monthYear = monthYear,
+      subscriptionId = subscriptionId
     )
+    val existingKey = com.example.core.model.FinanceCalendar.resolveMonthKey(
+      monthYear = existing.lastPaidMonthYear,
+      subscriptionId = existing.lastSubscriptionId
+    )
+    val curKey = com.example.core.model.FinanceCalendar.currentMonthKey()
+    val shouldUpdateCycleStatus = incomingKey.isBlank() ||
+      incomingKey >= curKey ||
+      existingKey.isBlank() ||
+      incomingKey >= existingKey
+
+    val updated = if (shouldUpdateCycleStatus) {
+      existing.copy(
+        sharedSubscriptionStatus = status,
+        lastSubscriptionId = subscriptionId.ifBlank { existing.lastSubscriptionId },
+        lastPaidMonthYear = monthYear.ifBlank { existing.lastPaidMonthYear },
+        lastPaidDate = paidDate.ifBlank { existing.lastPaidDate },
+        lastPaidByUid = paidByUid.ifBlank { existing.lastPaidByUid },
+        lastPaidByName = paidByName.ifBlank { existing.lastPaidByName },
+        monthlyDuesAmount = monthlyDuesAmount ?: existing.monthlyDuesAmount
+      )
+    } else {
+      existing.copy(
+        monthlyDuesAmount = monthlyDuesAmount ?: existing.monthlyDuesAmount
+      )
+    }
     upsertFamily(updated).getOrThrow()
   }
 

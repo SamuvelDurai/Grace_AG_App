@@ -1115,6 +1115,308 @@ class ChurchRepositoriesRuleTest : FirestoreEmulatorTestBase() {
     assertFalse(verseSnap.exists())
   }
 
+  @Test
+  fun multiMonthFamilySubscriptions_pastMonthPayRejectReasonAndWaive_preserveCurrentCycleStatus() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(6)
+    val pastorEmail = "pastor_mm_$suffix@test.com"
+    val pastorUid = signInTestUser(pastorEmail)
+    withTimeout(TIMEOUT_MS) {
+      firestore.collection("users").document(pastorUid).set(
+        mapOf(
+          "uid" to pastorUid,
+          "displayName" to "Pastor Daniel",
+          "role" to "BELIEVER",
+          "churchId" to "church_main",
+          "accountStatus" to "PENDING"
+        )
+      ).await()
+    }
+    val adminUid = signInTestUser("admin_mm_$suffix@test.com")
+    withTimeout(TIMEOUT_MS) {
+      firestore.collection("users").document(adminUid).set(
+        mapOf(
+          "uid" to adminUid,
+          "displayName" to "Super Admin",
+          "role" to "SUPER_ADMIN",
+          "churchId" to "church_main",
+          "accountStatus" to "APPROVED"
+        )
+      ).await()
+      firestore.collection("users").document(pastorUid).update(
+        mapOf("role" to "PASTOR", "accountStatus" to "APPROVED")
+      ).await()
+    }
+
+    val headEmail = "head_mm_$suffix@test.com"
+    val headUid = signInTestUser(headEmail)
+    val famId = "fam_$headUid"
+    val headMember = com.example.core.model.BelieverMember(
+      memberId = "mem_$headUid",
+      uid = headUid,
+      churchId = "church_main",
+      membershipId = "GAG-2026-9501",
+      fullName = "Joseph Samuel",
+      phoneNumber = "+919876540001",
+      familyId = famId,
+      familyName = "Joseph Household",
+      familyRole = "FAMILY_HEAD",
+      membershipStatus = "ACTIVE"
+    )
+    withTimeout(TIMEOUT_MS) {
+      com.example.data.user.UserRepository(firestore).createUserProfile(
+        com.example.core.model.UserProfile(
+          uid = headUid,
+          displayName = "Joseph Samuel",
+          role = "BELIEVER",
+          churchId = "church_main",
+          accountStatus = "PENDING",
+          familyId = famId
+        )
+      ).getOrThrow()
+      com.example.data.member.MemberRepository(firestore).saveMemberProfile(headMember).getOrThrow()
+    }
+
+    signInTestUser(pastorEmail)
+    val financeRepo = FinanceRepository(firestore)
+    val curKey = financeRepo.currentMonthKey()
+    val curLabel = financeRepo.currentMonthYearLabel()
+    val pastKey = com.example.core.model.FinanceCalendar.shiftMonthKey(curKey, -1)
+    val pastLabel = com.example.core.model.FinanceCalendar.monthYearFromKey(pastKey)
+
+    withTimeout(TIMEOUT_MS) {
+      financeRepo.generateMonthlyFamilySubscriptions(
+        members = listOf(headMember),
+        amountDue = 500.0,
+        churchId = "church_main",
+        monthKey = pastKey,
+        monthYear = pastLabel
+      ).getOrThrow()
+      financeRepo.generateMonthlyFamilySubscriptions(
+        members = listOf(headMember),
+        amountDue = 500.0,
+        churchId = "church_main",
+        monthKey = curKey,
+        monthYear = curLabel
+      ).getOrThrow()
+    }
+
+    val pastSubId = financeRepo.subscriptionDocId(famId, pastKey)
+    val curSubId = financeRepo.subscriptionDocId(famId, curKey)
+
+    // Head submits payment for past overdue month
+    signInTestUser(headEmail)
+    val claimed = withTimeout(TIMEOUT_MS) {
+      financeRepo.submitFamilySubscriptionPayment(
+        existingSubscriptionId = pastSubId,
+        familyId = famId,
+        familyName = "Joseph Household",
+        familyMemberCount = 1,
+        payerUid = headUid,
+        payerName = "Joseph Samuel",
+        membershipId = "GAG-2026-9501",
+        amountDue = 500.0,
+        paymentMethod = PaymentMethod.UPI_ONLINE,
+        transactionReference = "UTRPAST9911",
+        targetMonthKey = pastKey,
+        targetMonthYear = pastLabel
+      ).getOrThrow()
+    }
+    assertEquals(pastKey, claimed.monthKey)
+    assertEquals(com.example.core.model.SubscriptionStatus.PENDING_VERIFICATION, claimed.status)
+
+    // Pastor rejects with reason, then believer resubmits and Pastor verifies PAID;
+    // Family's current cycle sharedSubscriptionStatus MUST remain PENDING (not overwritten by past month)
+    signInTestUser(pastorEmail)
+    val rejected = withTimeout(TIMEOUT_MS) {
+      financeRepo.rejectSubscriptionPayment(pastSubId, "Wrong UTR digits").getOrThrow()
+    }
+    assertEquals("Wrong UTR digits", rejected.rejectionReason)
+    assertEquals(com.example.core.model.SubscriptionStatus.PENDING, rejected.status)
+
+    signInTestUser(headEmail)
+    withTimeout(TIMEOUT_MS) {
+      financeRepo.submitFamilySubscriptionPayment(
+        existingSubscriptionId = pastSubId,
+        familyId = famId,
+        familyName = "Joseph Household",
+        familyMemberCount = 1,
+        payerUid = headUid,
+        payerName = "Joseph Samuel",
+        membershipId = "GAG-2026-9501",
+        amountDue = 500.0,
+        paymentMethod = PaymentMethod.UPI_ONLINE,
+        transactionReference = "UTRPAST9922",
+        targetMonthKey = pastKey,
+        targetMonthYear = pastLabel
+      ).getOrThrow()
+    }
+
+    signInTestUser(pastorEmail)
+    val paidPast = withTimeout(TIMEOUT_MS) {
+      financeRepo.paySubscription(pastSubId, headUid, "Joseph Samuel", PaymentMethod.UPI_ONLINE.name).getOrThrow()
+    }
+    assertEquals(com.example.core.model.SubscriptionStatus.PAID, paidPast.status)
+
+    val famAfterPastVerify = withTimeout(TIMEOUT_MS) {
+      com.example.data.family.FamilyRepository(firestore).getFamilyById(famId)
+    }
+    assertEquals(
+      "Verifying a past month MUST NOT overwrite current cycle status on Family",
+      com.example.core.model.SubscriptionStatus.PENDING,
+      famAfterPastVerify?.sharedSubscriptionStatus
+    )
+
+    // Pastor waives current month -> current month & Family become WAIVED
+    val waivedCur = withTimeout(TIMEOUT_MS) {
+      financeRepo.waiveSubscription(curSubId, "Pastor approved waiver").getOrThrow()
+    }
+    assertEquals(com.example.core.model.SubscriptionStatus.WAIVED, waivedCur.status)
+    val famAfterCurWaive = withTimeout(TIMEOUT_MS) {
+      com.example.data.family.FamilyRepository(firestore).getFamilyById(famId)
+    }
+    assertEquals(com.example.core.model.SubscriptionStatus.WAIVED, famAfterCurWaive?.sharedSubscriptionStatus)
+  }
+
+  @Test
+  fun announcementAndEventImageAttachments_hybridUploadRemoveImageAndCleanupWorkEndToEnd() = runBlocking {
+    val suffix = UUID.randomUUID().toString().take(6)
+    val pastorEmail = "pastor_att_$suffix@test.com"
+    val pastorUid = signInTestUser(pastorEmail)
+    withTimeout(TIMEOUT_MS) {
+      firestore.collection("users").document(pastorUid).set(
+        mapOf(
+          "uid" to pastorUid,
+          "displayName" to "Pastor Thomas",
+          "role" to "BELIEVER",
+          "churchId" to "church_main",
+          "accountStatus" to "PENDING"
+        )
+      ).await()
+    }
+    val adminUid = signInTestUser("admin_att_$suffix@test.com")
+    withTimeout(TIMEOUT_MS) {
+      firestore.collection("users").document(adminUid).set(
+        mapOf(
+          "uid" to adminUid,
+          "displayName" to "Super Admin",
+          "role" to "SUPER_ADMIN",
+          "churchId" to "church_main",
+          "accountStatus" to "APPROVED"
+        )
+      ).await()
+      firestore.collection("users").document(pastorUid).update(
+        mapOf("role" to "PASTOR", "accountStatus" to "APPROVED")
+      ).await()
+    }
+
+    signInTestUser(pastorEmail)
+    val annRepo = AnnouncementRepository(firestore)
+    val eventRepo = ChurchEventRepository(firestore)
+
+    val inlinePoster = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/"
+    val drivePoster = "https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOpQrStUvWxYz99999&sz=w1600"
+
+    // 1. Publish announcement with uploaded inline poster
+    val ann = withTimeout(TIMEOUT_MS) {
+      annRepo.publishAnnouncement(
+        titleEn = "Fasting & Prayer Poster",
+        titleTa = "உபவாச ஜெபம்",
+        bodyEn = "Friday 6 PM at Sanctuary",
+        bodyTa = "வெள்ளி மாலை 6 மணி",
+        category = AnnouncementCategory.FASTING_PRAYER,
+        author = "Pastor Thomas",
+        imageUrl = inlinePoster,
+        churchId = "church_main"
+      ).getOrThrow()
+    }
+    assertEquals(inlinePoster, ann.imageUrl)
+
+    // Backdate createdAtMillis > 40 days to verify 30-day storage cleanup clears inline image while keeping text
+    val oldTs = System.currentTimeMillis() - (45L * 24L * 60L * 60L * 1000L)
+    withTimeout(TIMEOUT_MS) {
+      firestore.collection("announcements").document(ann.announcementId)
+        .update("createdAtMillis", oldTs).await()
+    }
+    val annWithDrive = withTimeout(TIMEOUT_MS) {
+      annRepo.publishAnnouncement(
+        titleEn = "Drive Poster Notice",
+        titleTa = "அறிவிப்பு",
+        bodyEn = "Uses Drive link",
+        bodyTa = "டிரைவ் இணைப்பு",
+        category = AnnouncementCategory.GENERAL_NOTICE,
+        author = "Pastor Thomas",
+        imageUrl = drivePoster,
+        churchId = "church_main"
+      ).getOrThrow()
+    }
+
+    val cleanedAnnCount = withTimeout(TIMEOUT_MS) {
+      annRepo.cleanupAnnouncementImages(
+        announcements = listOf(ann.copy(createdAtMillis = oldTs), annWithDrive),
+        olderThanDays = 30,
+        inlineOnly = true
+      ).getOrThrow()
+    }
+    assertEquals(1, cleanedAnnCount)
+
+    val cleanedAnnSnap = withTimeout(TIMEOUT_MS) {
+      firestore.collection("announcements").document(ann.announcementId).get().await()
+    }
+    assertTrue(cleanedAnnSnap.exists())
+    assertEquals("", cleanedAnnSnap.getString("imageUrl"))
+    assertEquals("Fasting & Prayer Poster", cleanedAnnSnap.getString("titleEnglish"))
+
+    // Drive link notice was untouched by inline-only cleanup
+    val driveAnnSnap = withTimeout(TIMEOUT_MS) {
+      firestore.collection("announcements").document(annWithDrive.announcementId).get().await()
+    }
+    assertEquals(annWithDrive.imageUrl, driveAnnSnap.getString("imageUrl"))
+    assertTrue(driveAnnSnap.getString("imageUrl")?.contains("1AbCdEfGhIjKlMnOpQrStUvWxYz99999") == true)
+
+    // 2. Create Event with inline poster, Believer RSVPs, Pastor removes image only -> RSVPs stay intact
+    val createdEvent = withTimeout(TIMEOUT_MS) {
+      eventRepo.createEvent(
+        ChurchEvent(
+          churchId = "church_main",
+          titleEnglish = "Annual Youth Camp",
+          titleTamil = "வாலிபர் முகாம்",
+          eventDate = "Saturday, 26 Dec 2026",
+          startTime = "09:00 AM",
+          venue = "Main Hall",
+          capacity = 120,
+          category = EventCategory.YOUTH_EVENT,
+          imageUrl = inlinePoster
+        )
+      ).getOrThrow()
+    }
+    assertEquals(inlinePoster, createdEvent.imageUrl)
+
+    val believerUid = signInTestUser("believer_att_$suffix@test.com")
+    withTimeout(TIMEOUT_MS) {
+      eventRepo.updateEventAttendees(createdEvent.eventId, listOf(believerUid)).getOrThrow()
+    }
+    // Believer cannot remove event image
+    val believerRemoveResult = withTimeout(TIMEOUT_MS) {
+      eventRepo.removeEventImage(createdEvent.eventId)
+    }
+    assertTrue(believerRemoveResult.isFailure)
+
+    // Pastor removes event image only -> image cleared, RSVP preserved
+    signInTestUser(pastorEmail)
+    withTimeout(TIMEOUT_MS) {
+      eventRepo.removeEventImage(createdEvent.eventId).getOrThrow()
+    }
+    val eventSnapAfterImgDel = withTimeout(TIMEOUT_MS) {
+      firestore.collection("events").document(createdEvent.eventId).get().await()
+    }
+    assertTrue(eventSnapAfterImgDel.exists())
+    assertEquals("", eventSnapAfterImgDel.getString("imageUrl"))
+    @Suppress("UNCHECKED_CAST")
+    val attendees = eventSnapAfterImgDel.get("attendeeIds") as? List<String> ?: emptyList()
+    assertTrue(attendees.contains(believerUid))
+    assertEquals(1L, eventSnapAfterImgDel.getLong("registeredCount"))
+  }
+
   private companion object {
     const val TIMEOUT_MS = 5000L
     const val FLOW_TIMEOUT_MS = 4000L

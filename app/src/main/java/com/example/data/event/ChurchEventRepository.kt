@@ -3,10 +3,12 @@ package com.example.data.event
 import android.content.Context
 import com.example.core.model.ChurchEvent
 import com.example.core.model.EventCategory
+import com.example.core.util.AttachmentMediaHelper
 import com.example.core.util.FirestoreProvider
 import com.example.core.util.OperationType
 import com.example.core.util.handleFirestoreError
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
@@ -43,23 +45,62 @@ class ChurchEventRepository(private val db: FirebaseFirestore) {
       attendeeIds = listOf("mem_1", "mem_2"),
       isRegisteredByCurrentUser = true,
       organizer = "Church Executive & Choir Committee",
-      category = EventCategory.SPECIAL_FESTIVAL
+      category = EventCategory.SPECIAL_FESTIVAL,
+      createdAtMillis = System.currentTimeMillis()
     )
   )
 
   private val _eventsFlow = MutableStateFlow<List<ChurchEvent>>(defaultEvents.toList())
+
+  @Suppress("UNCHECKED_CAST")
+  private fun DocumentSnapshot.toSafeEvent(currentUid: String): ChurchEvent? {
+    val id = getString("eventId")?.takeIf { it.isNotBlank() } ?: id
+    val titleEn = getString("titleEnglish").orEmpty()
+    val titleTa = getString("titleTamil").orEmpty()
+    if (titleEn.isBlank() && titleTa.isBlank()) return null
+
+    val attendees = (get("attendeeIds") as? List<*>)
+      ?.mapNotNull { it as? String }
+      ?.filter { it.isNotBlank() }
+      ?: emptyList()
+    val tsMillis = getLong("createdAtMillis")
+      ?: getTimestamp("createdAt")?.toDate()?.time
+      ?: 0L
+
+    return ChurchEvent(
+      eventId = id,
+      churchId = getString("churchId")?.ifBlank { "church_main" } ?: "church_main",
+      titleEnglish = titleEn.ifBlank { titleTa },
+      titleTamil = titleTa,
+      descriptionEnglish = getString("descriptionEnglish").orEmpty(),
+      descriptionTamil = getString("descriptionTamil").orEmpty(),
+      eventDate = getString("eventDate").orEmpty(),
+      startTime = getString("startTime").orEmpty(),
+      endTime = getString("endTime").orEmpty(),
+      venue = getString("venue").orEmpty(),
+      isRsvpRequired = getBoolean("isRsvpRequired") ?: true,
+      capacity = (getLong("capacity")?.toInt() ?: 150).coerceAtLeast(1),
+      registeredCount = (getLong("registeredCount")?.toInt() ?: attendees.size).coerceAtLeast(0),
+      attendeeIds = attendees,
+      isRegisteredByCurrentUser = attendees.contains(currentUid),
+      organizer = getString("organizer").orEmpty(),
+      category = EventCategory.fromStringOrDefault(getString("category")),
+      imageUrl = getString("imageUrl").orEmpty(),
+      createdAtMillis = tsMillis
+    )
+  }
 
   fun observeEvents(churchId: String = "church_main"): Flow<List<ChurchEvent>> {
     val currentUid = auth.currentUser?.uid ?: return _eventsFlow.asStateFlow()
 
     return db.collection("events")
       .whereEqualTo("churchId", churchId)
-      .limit(50)
+      .limit(60)
       .snapshots()
       .map { snapshot ->
-        snapshot.toObjects(ChurchEvent::class.java).map { ev ->
-          ev.copy(isRegisteredByCurrentUser = ev.attendeeIds.contains(currentUid))
-        }
+        snapshot.documents
+          .mapNotNull { doc -> runCatching { doc.toSafeEvent(currentUid) }.getOrNull() }
+          .sortedByDescending { it.createdAtMillis }
       }
       .catch { error ->
         if (error is CancellationException) throw error
@@ -80,7 +121,7 @@ class ChurchEventRepository(private val db: FirebaseFirestore) {
         handleFirestoreError(e, OperationType.GET, docRef.path)
         throw e
       }
-      val event = snap.toObject(ChurchEvent::class.java)
+      val event = snap.toSafeEvent(currentUid)
         ?: throw IllegalStateException("Event not found")
       val nextAttendees = if (event.attendeeIds.contains(currentUid)) {
         event.attendeeIds.filterNot { it == currentUid }
@@ -115,12 +156,16 @@ class ChurchEventRepository(private val db: FirebaseFirestore) {
 
   suspend fun createEvent(event: ChurchEvent): Result<ChurchEvent> = runCatching {
     val eventId = event.eventId.ifBlank { "ev_${UUID.randomUUID().toString().take(8)}" }
+    val normalizedImage = AttachmentMediaHelper.normalizeAttachmentImageUrl(event.imageUrl).getOrThrow()
+    val nowMillis = if (event.createdAtMillis > 0L) event.createdAtMillis else System.currentTimeMillis()
     val resolvedEvent = event.copy(
       eventId = eventId,
       titleTamil = event.titleTamil.ifBlank { event.titleEnglish },
       descriptionTamil = event.descriptionTamil.ifBlank { event.descriptionEnglish },
       registeredCount = maxOf(event.registeredCount, event.attendeeIds.size),
-      capacity = event.capacity.coerceAtLeast(1)
+      capacity = event.capacity.coerceAtLeast(1),
+      imageUrl = normalizedImage,
+      createdAtMillis = nowMillis
     )
 
     defaultEvents.removeAll { it.eventId == eventId }
@@ -135,6 +180,8 @@ class ChurchEventRepository(private val db: FirebaseFirestore) {
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
+        defaultEvents.removeAll { it.eventId == eventId }
+        _eventsFlow.value = defaultEvents.toList()
         handleFirestoreError(e, OperationType.CREATE, docRef.path)
         throw e
       }
@@ -150,7 +197,8 @@ class ChurchEventRepository(private val db: FirebaseFirestore) {
     date: String,
     time: String,
     venue: String,
-    churchId: String = "church_main"
+    churchId: String = "church_main",
+    imageUrl: String = ""
   ): Result<ChurchEvent> = createEvent(
     ChurchEvent(
       churchId = churchId,
@@ -160,15 +208,18 @@ class ChurchEventRepository(private val db: FirebaseFirestore) {
       descriptionTamil = descTa,
       eventDate = date,
       startTime = time,
-      venue = venue
+      venue = venue,
+      imageUrl = imageUrl
     )
   )
 
   suspend fun updateEvent(event: ChurchEvent): Result<Unit> = runCatching {
+    val normalizedImage = AttachmentMediaHelper.normalizeAttachmentImageUrl(event.imageUrl).getOrThrow()
     val resolvedEvent = event.copy(
       titleTamil = event.titleTamil.ifBlank { event.titleEnglish },
       descriptionTamil = event.descriptionTamil.ifBlank { event.descriptionEnglish },
-      capacity = event.capacity.coerceAtLeast(1)
+      capacity = event.capacity.coerceAtLeast(1),
+      imageUrl = normalizedImage
     )
     val idx = defaultEvents.indexOfFirst { it.eventId == resolvedEvent.eventId }
     if (idx >= 0) {
@@ -190,6 +241,56 @@ class ChurchEventRepository(private val db: FirebaseFirestore) {
         throw e
       }
     }
+  }
+
+  /**
+   * Removes only the attached flyer/poster image from an event while keeping event details & RSVPs intact.
+   */
+  suspend fun removeEventImage(eventId: String): Result<Unit> = runCatching {
+    val idx = defaultEvents.indexOfFirst { it.eventId == eventId }
+    if (idx >= 0) {
+      defaultEvents[idx] = defaultEvents[idx].copy(imageUrl = "")
+      _eventsFlow.value = defaultEvents.toList()
+    }
+
+    if (auth.currentUser != null) {
+      val docRef = db.collection("events").document(eventId)
+      try {
+        docRef.update(
+          mapOf(
+            "imageUrl" to "",
+            "updatedAt" to FieldValue.serverTimestamp()
+          )
+        ).await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, docRef.path)
+        throw e
+      }
+    }
+  }
+
+  /**
+   * Clears image attachments from events matching the cleanup criteria.
+   */
+  suspend fun cleanupEventImages(
+    events: List<ChurchEvent>,
+    olderThanDays: Int = AttachmentMediaHelper.DEFAULT_CLEANUP_DAYS,
+    inlineOnly: Boolean = true
+  ): Result<Int> = runCatching {
+    val targets = events.filter { ev ->
+      val hasImg = AttachmentMediaHelper.hasAttachment(ev.imageUrl)
+      val matchesType = if (inlineOnly) AttachmentMediaHelper.isInlineUploadedImage(ev.imageUrl) else hasImg
+      val matchesAge = olderThanDays <= 0 || AttachmentMediaHelper.isOlderThanDays(ev.createdAtMillis, olderThanDays)
+      hasImg && matchesType && matchesAge
+    }
+    var cleared = 0
+    for (ev in targets) {
+      removeEventImage(ev.eventId).getOrThrow()
+      cleared++
+    }
+    cleared
   }
 
   suspend fun updateEventAttendees(eventId: String, newAttendeeIds: List<String>): Result<Unit> = runCatching {
@@ -262,8 +363,12 @@ class ChurchEventRepository(private val db: FirebaseFirestore) {
       "attendeeIds" to event.attendeeIds,
       "organizer" to event.organizer,
       "category" to event.category.name,
+      "imageUrl" to event.imageUrl,
       "updatedAt" to FieldValue.serverTimestamp()
     ).apply {
+      if (event.createdAtMillis > 0L) {
+        put("createdAtMillis", event.createdAtMillis)
+      }
       if (isCreate) {
         put("createdAt", FieldValue.serverTimestamp())
       }

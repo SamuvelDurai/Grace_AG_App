@@ -524,7 +524,8 @@ fun PastorDashboardScreen(
           )
           2 -> PastorAnnouncementsScreen(
             announcementRepository = announcementRepository,
-            pastorName = userProfile.displayName.ifBlank { "Senior Pastor" }
+            pastorName = userProfile.displayName.ifBlank { "Senior Pastor" },
+            churchId = churchId
           )
           3 -> PastorFinanceScreen(
             financeRepository = financeRepository,

@@ -1,10 +1,18 @@
 import {
+  compressImageFileToDataUri,
   downloadCsv,
   esc,
+  estimateAttachmentBytes,
   fallbackDriveImageUrl,
   formatCurrency,
+  formatStorageSize,
   formatTimestamp,
+  hasAttachmentImage,
+  isExternalAttachmentLink,
+  isInlineUploadedImage,
+  normalizeAttachmentImageUrl,
   normalizeLogoUrl,
+  openImageLightbox,
   openModal,
   closeModal,
   renderAvatar,
@@ -101,6 +109,81 @@ export function parseFlexibleMonthDay(raw) {
   };
 }
 
+export function currentMonthKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  return `${y}_${m}`;
+}
+
+export function monthKeyToYm(monthKey) {
+  const clean = String(monthKey || "").replace(/_/g, "");
+  if (/^\d{6}$/.test(clean)) return clean;
+  return currentMonthKey().replace(/_/g, "");
+}
+
+export function monthYearFromKey(monthKey) {
+  const m = String(monthKey || "").trim().match(/^(\d{4})_(\d{2})$/);
+  if (!m) return String(monthKey || "");
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return String(monthKey || "");
+  return new Date(year, monthIdx, 1).toLocaleDateString("en-US", { month: "long", year: "numeric" });
+}
+
+export function shortMonthFromKey(monthKey) {
+  const m = String(monthKey || "").trim().match(/^(\d{4})_(\d{2})$/);
+  if (!m) return String(monthKey || "");
+  const year = Number(m[1]);
+  const monthIdx = Number(m[2]) - 1;
+  if (monthIdx < 0 || monthIdx > 11) return String(monthKey || "");
+  return `${MONTH_NAMES[monthIdx]} ${year}`;
+}
+
+export function dueDateForMonthKey(monthKey) {
+  return `10 ${shortMonthFromKey(monthKey)}`;
+}
+
+export function shiftMonthKey(monthKey, offsetMonths) {
+  const m = String(monthKey || "").trim().match(/^(\d{4})_(\d{2})$/);
+  const base = m ? new Date(Number(m[1]), Number(m[2]) - 1, 1) : new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  base.setMonth(base.getMonth() + offsetMonths);
+  return currentMonthKey(base);
+}
+
+export function resolveSubMonthKey(sub) {
+  const rawKey = String(sub?.monthKey || "").trim();
+  if (/^\d{4}_\d{2}$/.test(rawKey)) return rawKey;
+  const label = String(sub?.monthYear || "").trim();
+  if (label) {
+    const m = label.match(/^([A-Za-z]+)\s+(\d{4})$/);
+    if (m && MONTH_MAP[m[1].toLowerCase()]) {
+      return `${m[2]}_${String(MONTH_MAP[m[1].toLowerCase()]).padStart(2, "0")}`;
+    }
+  }
+  const idMatch = String(sub?.subscriptionId || "").match(/_(\d{4}_\d{2})$/);
+  return idMatch ? idMatch[1] : "";
+}
+
+export function effectiveSubStatus(sub, now = new Date()) {
+  const status = String(sub?.status || "PENDING").toUpperCase();
+  if (status !== "PENDING") return status;
+  const key = resolveSubMonthKey(sub);
+  const curKey = currentMonthKey(now);
+  if (key && key < curKey) return "OVERDUE";
+  if (key && key === curKey && now.getDate() > 10) return "OVERDUE";
+  return "PENDING";
+}
+
+function subPriority(status) {
+  switch (status) {
+    case "PAID": return 5;
+    case "WAIVED": return 4;
+    case "PENDING_VERIFICATION": return 3;
+    case "OVERDUE": return 2;
+    default: return 1;
+  }
+}
+
 export function daysUntilMonthDay(monthDay) {
   const parts = String(monthDay || "").split("-");
   if (parts.length !== 2) return 999;
@@ -121,6 +204,21 @@ export function renderOverviewView(container, state, actions) {
   const approvedMembers = state.users.filter((u) => u.accountStatus === "APPROVED").length;
   const pendingUsers = state.users.filter((u) => u.accountStatus === "PENDING");
   const openPrayers = state.prayers.filter((p) => p.status === "NEW" || p.status === "IN_REVIEW");
+  const curKey = currentMonthKey();
+  const curLabel = shortMonthFromKey(curKey);
+  const curCycleDeduped = new Map();
+  for (const s of state.subscriptions) {
+    if (resolveSubMonthKey(s) !== curKey) continue;
+    const fKey = s.familyId || s.uid || s.subscriptionId;
+    const prev = curCycleDeduped.get(fKey);
+    if (!prev || subPriority(effectiveSubStatus(s)) > subPriority(effectiveSubStatus(prev))) {
+      curCycleDeduped.set(fKey, s);
+    }
+  }
+  const curCycleList = Array.from(curCycleDeduped.values());
+  const paidThisCycleCount = curCycleList.filter((s) => s.status === "PAID" || s.status === "WAIVED").length;
+  const overdueSubsCount = state.subscriptions.filter((s) => effectiveSubStatus(s) === "OVERDUE" && Number(s.amountDue || 0) > 0).length;
+
   const pendingSubs = state.subscriptions.filter((s) => s.status === "PENDING_VERIFICATION");
   const pendingOfferings = state.offerings.filter((o) => o.status === "PENDING");
   const totalVerifiedGiving = state.offerings
@@ -151,7 +249,7 @@ export function renderOverviewView(container, state, actions) {
       <div class="kpi-card">
         <div class="kpi-label">Church Families</div>
         <div class="kpi-value">${state.families.length}</div>
-        <div class="kpi-sub">${state.families.filter((f) => f.sharedSubscriptionStatus === "PAID").length} paid this cycle</div>
+        <div class="kpi-sub">${paidThisCycleCount} paid / waived in ${esc(curLabel)}${overdueSubsCount > 0 ? ` • ${overdueSubsCount} overdue` : ""}</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Open Prayer Requests</div>
@@ -953,6 +1051,116 @@ export function renderDailyVerseView(container, state, actions) {
   });
 }
 
+function renderAttachmentThumbHtml(imageUrl, title, removeAttrName, itemId) {
+  if (!hasAttachmentImage(imageUrl)) return "";
+  const isInline = isInlineUploadedImage(imageUrl);
+  const sizeLabel = isInline ? formatStorageSize(estimateAttachmentBytes(imageUrl)) : "Drive / Link • 0 KB";
+  const fallback = fallbackDriveImageUrl(imageUrl);
+  return `
+    <div style="position:relative;border-radius:12px;overflow:hidden;border:1px solid var(--border);background:#f1f5f9;">
+      <img src="${esc(imageUrl)}" alt="${esc(title)}"
+           data-zoom-img="${esc(imageUrl)}" data-zoom-title="${esc(title)}"
+           ${fallback ? `onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${esc(fallback)}';}"` : ""}
+           style="width:100%;max-height:220px;object-fit:cover;display:block;cursor:zoom-in;" />
+      <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 10px;background:#f8fafc;border-top:1px solid var(--border);gap:8px;flex-wrap:wrap;">
+        <span class="muted" style="font-size:12px;">Tap image to zoom • ${esc(sizeLabel)}</span>
+        <button class="btn btn-outline btn-sm" ${removeAttrName}="${esc(itemId)}" type="button" style="color:var(--danger);border-color:var(--danger);">Remove Image Only</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderStorageSummaryBar(items, sectionLabel, cleanupBtnPrefix) {
+  const inlineItems = items.filter((it) => isInlineUploadedImage(it.imageUrl));
+  const driveCount = items.filter((it) => isExternalAttachmentLink(it.imageUrl)).length;
+  if (inlineItems.length === 0 && driveCount === 0) return "";
+  const totalBytes = inlineItems.reduce((sum, it) => sum + estimateAttachmentBytes(it.imageUrl), 0);
+  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const oldCount = inlineItems.filter((it) => {
+    const ms = Number(it.createdAtMillis || 0) || (it.createdAt?.toDate ? it.createdAt.toDate().getTime() : 0);
+    return ms <= 0 || ms < cutoff;
+  }).length;
+  return `
+    <div class="card" style="padding:12px 14px;background:${oldCount > 0 ? "#fffbeb" : "#f8fafc"};border-color:${oldCount > 0 ? "#fcd34d" : "var(--border)"};">
+      <div class="row-between" style="flex-wrap:wrap;gap:10px;">
+        <div>
+          <strong>${esc(sectionLabel)} Media Storage: ${inlineItems.length} uploaded (${esc(formatStorageSize(totalBytes))}) • ${driveCount} Drive links (0 KB)</strong>
+          <div class="muted" style="font-size:12px;">${oldCount > 0 ? `${oldCount} uploaded image(s) are older than 30 days.` : "Remove images anytime without deleting posts or RSVPs."}</div>
+        </div>
+        ${
+          inlineItems.length > 0
+            ? `<div class="row-gap">
+                 ${oldCount > 0 ? `<button class="btn btn-outline btn-sm" id="${cleanupBtnPrefix}-old" type="button">Clean 30d+ (${oldCount})</button>` : ""}
+                 <button class="btn btn-danger btn-sm" id="${cleanupBtnPrefix}-all" type="button">Clear All Uploaded (${inlineItems.length})</button>
+               </div>`
+            : ""
+        }
+      </div>
+    </div>
+  `;
+}
+
+function bindHybridAttachmentInputs(formEl, stateHolder) {
+  const fileInput = formEl.querySelector("[data-attach-file]");
+  const linkInput = formEl.querySelector("[data-attach-link]");
+  const statusEl = formEl.querySelector("[data-attach-status]");
+  const previewWrap = formEl.querySelector("[data-attach-preview-wrap]");
+  const previewImg = formEl.querySelector("[data-attach-preview-img]");
+  const clearBtn = formEl.querySelector("[data-attach-clear]");
+
+  const updatePreview = (url, label) => {
+    stateHolder.imageUrl = url;
+    if (statusEl) statusEl.textContent = label || "";
+    if (previewWrap && previewImg) {
+      if (hasAttachmentImage(url)) {
+        previewImg.src = url;
+        previewWrap.style.display = "block";
+      } else {
+        previewImg.removeAttribute("src");
+        previewWrap.style.display = "none";
+      }
+    }
+  };
+
+  fileInput?.addEventListener("change", async () => {
+    const file = fileInput.files?.[0];
+    if (!file) return;
+    if (statusEl) statusEl.textContent = "Compressing image...";
+    try {
+      const dataUri = await compressImageFileToDataUri(file);
+      if (linkInput) linkInput.value = "";
+      updatePreview(dataUri, `Compressed gallery photo ready (${formatStorageSize(dataUri.length)})`);
+    } catch (err) {
+      updatePreview("", err?.message || "Could not compress selected image.");
+    }
+  });
+
+  linkInput?.addEventListener("input", () => {
+    const raw = linkInput.value.trim();
+    if (!raw) {
+      if (!isInlineUploadedImage(stateHolder.imageUrl)) updatePreview("", "");
+      return;
+    }
+    const res = normalizeAttachmentImageUrl(raw);
+    if (res.ok) {
+      if (fileInput) fileInput.value = "";
+      updatePreview(res.url, "Google Drive / HTTPS image ready (0 KB DB storage)");
+    } else {
+      stateHolder.imageUrl = "";
+      if (statusEl) statusEl.textContent = res.error;
+      if (previewWrap) previewWrap.style.display = "none";
+    }
+  });
+
+  clearBtn?.addEventListener("click", () => {
+    if (fileInput) fileInput.value = "";
+    if (linkInput) linkInput.value = "";
+    updatePreview("", "");
+  });
+
+  return { reset: () => updatePreview("", "") };
+}
+
 export function renderAnnouncementsView(container, state, actions) {
   const list = state.announcements
     .map(
@@ -961,10 +1169,11 @@ export function renderAnnouncementsView(container, state, actions) {
         <div class="row-between">
           <div class="row-gap">
             <strong>${esc(a.titleEnglish)}</strong>
-            <span class="badge badge-blue">${esc((a.category || "GENERAL").replace(/_/g, " "))}</span>
+            <span class="badge badge-blue">${esc((a.category || "GENERAL_NOTICE").replace(/_/g, " "))}</span>
           </div>
           <button class="btn btn-danger btn-sm" data-delete-ann="${esc(a.announcementId)}" type="button">Delete</button>
         </div>
+        ${renderAttachmentThumbHtml(a.imageUrl, a.titleEnglish, "data-remove-ann-img", a.announcementId)}
         ${a.titleTamil && a.titleTamil !== a.titleEnglish ? `<div class="muted"><strong>${esc(a.titleTamil)}</strong></div>` : ""}
         <p style="margin:0;">${esc(a.bodyEnglish)}</p>
         ${a.bodyTamil && a.bodyTamil !== a.bodyEnglish ? `<p class="muted" style="margin:0;">${esc(a.bodyTamil)}</p>` : ""}
@@ -983,11 +1192,14 @@ export function renderAnnouncementsView(container, state, actions) {
             <span>Category</span>
             <select name="category">
               <option value="SUNDAY_SERVICE">Sunday Service</option>
-              <option value="SPECIAL_MEETING">Special Meeting</option>
               <option value="FASTING_PRAYER">Fasting Prayer</option>
-              <option value="YOUTH_FELLOWSHIP">Youth Fellowship</option>
-              <option value="EMERGENCY">Urgent / Emergency</option>
-              <option value="GENERAL">General Notice</option>
+              <option value="YOUTH_MEETING">Youth Meeting</option>
+              <option value="WOMENS_FELLOWSHIP">Women's Fellowship</option>
+              <option value="MENS_FELLOWSHIP">Men's Fellowship</option>
+              <option value="CHILDRENS_MINISTRY">Children's Ministry</option>
+              <option value="SPECIAL_EVENT">Special Event</option>
+              <option value="GENERAL_NOTICE">General Notice</option>
+              <option value="EMERGENCY_NOTICE">Urgent / Emergency</option>
             </select>
           </label>
           <label class="field">
@@ -1006,18 +1218,41 @@ export function renderAnnouncementsView(container, state, actions) {
             <span>Message (Tamil — optional)</span>
             <textarea name="bodyTamil" placeholder="தமிழ் அறிவிப்பு விவரங்கள்..."></textarea>
           </label>
+          <div class="card" style="padding:12px;background:#f8fafc;">
+            <strong style="font-size:13px;">Image Attachment (Optional — Gallery or Google Drive Link)</strong>
+            <div class="stack-sm" style="margin-top:8px;">
+              <label class="field">
+                <span>Upload Image (Auto-Compressed)</span>
+                <input type="file" accept="image/*" data-attach-file />
+              </label>
+              <label class="field">
+                <span>Or Paste Google Drive / HTTPS Image Link (0 KB DB storage)</span>
+                <input type="url" data-attach-link placeholder="https://drive.google.com/file/d/.../view" />
+              </label>
+              <div class="muted" data-attach-status style="font-size:12px;"></div>
+              <div data-attach-preview-wrap style="display:none;">
+                <img data-attach-preview-img alt="Attachment preview" style="width:100%;max-height:150px;object-fit:cover;border-radius:8px;margin-bottom:6px;" />
+                <button class="btn btn-outline btn-sm" data-attach-clear type="button">Remove Image</button>
+              </div>
+            </div>
+          </div>
           <button class="btn btn-primary btn-lg" type="submit">Broadcast Announcement</button>
         </form>
       </section>
 
       <section class="stack-sm">
         <h3 class="card-title">Published Announcements (${state.announcements.length})</h3>
+        ${renderStorageSummaryBar(state.announcements, "Announcements", "cleanup-ann")}
         ${list || `<div class="card empty-state">No announcements published yet.</div>`}
       </section>
     </div>
   `;
 
-  container.querySelector("#ann-form")?.addEventListener("submit", async (e) => {
+  const annAttachState = { imageUrl: "" };
+  const annForm = container.querySelector("#ann-form");
+  const annPicker = annForm ? bindHybridAttachmentInputs(annForm, annAttachState) : null;
+
+  annForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     const ok = await actions.publishAnnouncement({
@@ -1025,15 +1260,43 @@ export function renderAnnouncementsView(container, state, actions) {
       titleEnglish: fd.get("titleEnglish"),
       titleTamil: fd.get("titleTamil"),
       bodyEnglish: fd.get("bodyEnglish"),
-      bodyTamil: fd.get("bodyTamil")
+      bodyTamil: fd.get("bodyTamil"),
+      imageUrl: annAttachState.imageUrl
     });
-    if (ok) e.target.reset();
+    if (ok) {
+      e.target.reset();
+      annPicker?.reset();
+    }
   });
 
   container.querySelectorAll("[data-delete-ann]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (confirm("Delete this announcement?")) actions.deleteAnnouncement(btn.dataset.deleteAnn);
+      if (confirm("Delete this announcement and any attached image?")) actions.deleteAnnouncement(btn.dataset.deleteAnn);
     });
+  });
+
+  container.querySelectorAll("[data-remove-ann-img]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (confirm("Remove only the image to free storage? The announcement text will stay published.")) {
+        actions.removeAnnouncementImage(btn.dataset.removeAnnImg);
+      }
+    });
+  });
+
+  container.querySelector("#cleanup-ann-old")?.addEventListener("click", () => {
+    if (confirm("Clear uploaded announcement images older than 30 days? Text & Drive links remain intact.")) {
+      actions.cleanupAnnouncementImages(30);
+    }
+  });
+
+  container.querySelector("#cleanup-ann-all")?.addEventListener("click", () => {
+    if (confirm("Clear ALL uploaded announcement images? Text & Drive links remain intact.")) {
+      actions.cleanupAnnouncementImages(0);
+    }
+  });
+
+  container.querySelectorAll("[data-zoom-img]").forEach((imgEl) => {
+    imgEl.addEventListener("click", () => openImageLightbox(imgEl.dataset.zoomImg, imgEl.dataset.zoomTitle));
   });
 }
 
@@ -1081,23 +1344,97 @@ export function renderPrayersView(container, state, actions) {
 
 export function renderGivingView(container, state, actions) {
   const tab = state.ui.givingTab || "subscriptions";
-  const subRows = state.subscriptions
-    .map(
-      (s) => `
+  const curMonth = currentMonthKey();
+  const selectedMonth = state.ui.givingMonth || curMonth;
+  const subStatusFilter = state.ui.givingStatusFilter || "ALL";
+  const offStatusFilter = state.ui.givingOffFilter || "ALL";
+
+  const recentKeys = [];
+  for (let offset = 1; offset >= -11; offset--) {
+    recentKeys.push(shiftMonthKey(curMonth, offset));
+  }
+  const extraKeys = state.subscriptions
+    .map((s) => resolveSubMonthKey(s))
+    .filter((k) => /^\d{4}_\d{2}$/.test(k));
+  const selectableMonths = Array.from(new Set([...recentKeys, ...extraKeys])).sort((a, b) => b.localeCompare(a));
+
+  const targetMonthForGen = selectedMonth === "ALL" ? curMonth : selectedMonth;
+  const periodSubs =
+    selectedMonth === "ALL"
+      ? [...state.subscriptions]
+      : state.subscriptions.filter((s) => resolveSubMonthKey(s) === selectedMonth);
+
+  const sortedPeriodSubs = periodSubs.sort((a, b) => {
+    const keyCmp = resolveSubMonthKey(b).localeCompare(resolveSubMonthKey(a));
+    if (keyCmp !== 0) return keyCmp;
+    return String(a.familyName || a.memberName || "").localeCompare(String(b.familyName || b.memberName || ""));
+  });
+
+  const filteredSubs = sortedPeriodSubs.filter((s) => {
+    const eff = effectiveSubStatus(s);
+    if (subStatusFilter === "VERIFY") return eff === "PENDING_VERIFICATION";
+    if (subStatusFilter === "UNPAID") return eff === "PENDING" || eff === "OVERDUE";
+    if (subStatusFilter === "PAID") return eff === "PAID" || eff === "WAIVED";
+    return true;
+  });
+
+  const filteredOfferings = state.offerings.filter((o) => {
+    if (offStatusFilter === "ALL") return true;
+    return String(o.status || "").toUpperCase() === offStatusFilter;
+  });
+
+  // Accurate period summary metrics
+  const duesCollected = sortedPeriodSubs
+    .filter((s) => s.status === "PAID")
+    .reduce((sum, s) => sum + Number(s.amountPaid || s.amountDue || 0), 0);
+  const paidBillsCount = sortedPeriodSubs.filter((s) => s.status === "PAID").length;
+  const verifySubsCount = state.subscriptions.filter((s) => s.status === "PENDING_VERIFICATION").length;
+  const pendingOffCount = state.offerings.filter((o) => o.status === "PENDING").length;
+  const unpaidPeriodSubs = sortedPeriodSubs.filter((s) => {
+    const eff = effectiveSubStatus(s);
+    return (eff === "PENDING" || eff === "OVERDUE") && Number(s.amountDue || 0) > 0;
+  });
+  const overduePeriodCount = unpaidPeriodSubs.filter((s) => effectiveSubStatus(s) === "OVERDUE").length;
+  const outstandingPeriodAmount = unpaidPeriodSubs.reduce((sum, s) => sum + Number(s.amountDue || 0), 0);
+  const verifiedOfferingsTotal = state.offerings
+    .filter((o) => o.status === "SUCCESS")
+    .reduce((sum, o) => sum + Number(o.amount || 0), 0);
+
+  const subRows = filteredSubs
+    .map((s) => {
+      const eff = effectiveSubStatus(s);
+      const famKey = s.familyId || s.uid || "";
+      return `
       <tr>
         <td>
           <strong>${esc(s.familyName || s.memberName || "Family")}</strong>
-          <div class="muted">${esc(s.membershipId || "")}</div>
+          <div class="muted">${esc(s.membershipId || "")}${Number(s.familyMemberCount || 1) > 1 ? ` • ${Number(s.familyMemberCount)} members` : ""}</div>
+          ${s.rejectionReason ? `<div class="muted" style="color:var(--rose-700);">Note: ${esc(s.rejectionReason)}</div>` : ""}
         </td>
-        <td>${esc(s.monthYear || "—")}</td>
-        <td><strong>${formatCurrency(s.amountDue)}</strong></td>
-        <td>${esc(s.paymentMethod || "—")}<div class="muted">${esc(s.transactionReference || "")}</div></td>
-        <td>${statusBadge(s.status)}</td>
         <td>
-          <div class="row-gap">
+          <strong>${esc(s.monthYear || monthYearFromKey(resolveSubMonthKey(s)) || "—")}</strong>
+          <div class="muted">${s.dueDate ? `Due ${esc(s.dueDate)}` : ""}</div>
+        </td>
+        <td>
+          <strong>${formatCurrency(s.amountDue)}</strong>
+          ${s.status === "PAID" && Number(s.amountPaid || 0) > 0 ? `<div class="muted">Paid ${formatCurrency(s.amountPaid)}</div>` : ""}
+        </td>
+        <td>
+          ${esc(s.paymentMethod || "—")}
+          ${s.paidByName ? `<div class="muted">By ${esc(s.paidByName)}</div>` : ""}
+          <div class="muted">${esc(s.transactionReference || s.receiptNumber || "")}</div>
+        </td>
+        <td>${statusBadge(eff)}</td>
+        <td>
+          <div class="row-gap" style="flex-wrap:wrap;">
             ${
-              s.status !== "PAID"
-                ? `<button class="btn btn-success btn-sm" data-verify-sub="${esc(s.subscriptionId)}" type="button">Mark Paid</button>`
+              famKey
+                ? `<button class="btn btn-outline btn-sm" data-sub-history="${esc(famKey)}" data-fam-title="${esc(s.familyName || s.memberName || "Family")}" type="button">History</button>`
+                : ""
+            }
+            ${
+              s.status !== "PAID" && s.status !== "WAIVED"
+                ? `<button class="btn btn-success btn-sm" data-verify-sub="${esc(s.subscriptionId)}" type="button">${s.status === "PENDING_VERIFICATION" ? "Verify Paid" : "Mark Paid"}</button>`
                 : ""
             }
             ${
@@ -1105,14 +1442,19 @@ export function renderGivingView(container, state, actions) {
                 ? `<button class="btn btn-danger btn-sm" data-reject-sub="${esc(s.subscriptionId)}" type="button">Reject</button>`
                 : ""
             }
+            ${
+              eff === "PENDING" || eff === "OVERDUE"
+                ? `<button class="btn btn-outline btn-sm" data-waive-sub="${esc(s.subscriptionId)}" type="button">Waive</button>`
+                : ""
+            }
           </div>
         </td>
       </tr>
-    `
-    )
+    `;
+    })
     .join("");
 
-  const offRows = state.offerings
+  const offRows = filteredOfferings
     .map(
       (o) => `
       <tr>
@@ -1144,26 +1486,92 @@ export function renderGivingView(container, state, actions) {
     .join("");
 
   container.innerHTML = `
+    <div class="grid-kpi">
+      <div class="kpi-card">
+        <div class="kpi-label">${selectedMonth === "ALL" ? "All-Time Dues Collected" : `${esc(shortMonthFromKey(selectedMonth))} Dues Collected`}</div>
+        <div class="kpi-value">${formatCurrency(duesCollected)}</div>
+        <div class="kpi-sub">${paidBillsCount} / ${sortedPeriodSubs.length} household bills paid</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Unpaid &amp; Overdue</div>
+        <div class="kpi-value">${unpaidPeriodSubs.length}</div>
+        <div class="kpi-sub">${overduePeriodCount} overdue • ${formatCurrency(outstandingPeriodAmount)} due</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Awaiting Verification</div>
+        <div class="kpi-value">${verifySubsCount + pendingOffCount}</div>
+        <div class="kpi-sub">${verifySubsCount} dues • ${pendingOffCount} offerings</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Verified Offerings Total</div>
+        <div class="kpi-value">${formatCurrency(verifiedOfferingsTotal)}</div>
+        <div class="kpi-sub">${state.offerings.filter((o) => o.status === "SUCCESS").length} verified gifts</div>
+      </div>
+    </div>
+
     <div class="toolbar">
       <div class="tabs">
-        <button class="tab-btn ${tab === "subscriptions" ? "active" : ""}" data-gtab="subscriptions" type="button">Monthly Family Dues (${state.subscriptions.length})</button>
+        <button class="tab-btn ${tab === "subscriptions" ? "active" : ""}" data-gtab="subscriptions" type="button">Monthly Family Dues (${sortedPeriodSubs.length})</button>
         <button class="tab-btn ${tab === "offerings" ? "active" : ""}" data-gtab="offerings" type="button">Voluntary Offerings (${state.offerings.length})</button>
       </div>
-      <button id="btn-export-giving" class="btn btn-outline btn-sm" type="button">Export Ledger CSV</button>
+      <div class="row-gap" style="flex-wrap:wrap;">
+        ${
+          tab === "subscriptions"
+            ? `<button id="btn-generate-dues" class="btn btn-primary btn-sm" type="button">+ Generate ${esc(shortMonthFromKey(targetMonthForGen))} Dues</button>`
+            : ""
+        }
+        <button id="btn-export-giving" class="btn btn-outline btn-sm" type="button">Export Ledger CSV</button>
+      </div>
     </div>
+
+    ${
+      tab === "subscriptions"
+        ? `
+      <div class="toolbar" style="margin-bottom:14px;">
+        <div class="row-gap" style="flex-wrap:wrap;">
+          ${selectedMonth !== "ALL" ? `<button id="btn-prev-month" class="btn btn-outline btn-sm" type="button" title="Previous Month">◀</button>` : ""}
+          <select id="giving-month-select" style="padding:7px 12px;border-radius:8px;border:1px solid #d5d0c6;background:var(--white);font-weight:700;">
+            <option value="ALL" ${selectedMonth === "ALL" ? "selected" : ""}>All Months (Full History)</option>
+            ${selectableMonths
+              .map(
+                (k) =>
+                  `<option value="${esc(k)}" ${selectedMonth === k ? "selected" : ""}>${esc(monthYearFromKey(k))}${k === curMonth ? " (Current)" : ""}</option>`
+              )
+              .join("")}
+          </select>
+          ${selectedMonth !== "ALL" ? `<button id="btn-next-month" class="btn btn-outline btn-sm" type="button" title="Next Month">▶</button>` : ""}
+        </div>
+        <div class="tabs">
+          <button class="tab-btn ${subStatusFilter === "ALL" ? "active" : ""}" data-sub-filter="ALL" type="button">All (${sortedPeriodSubs.length})</button>
+          <button class="tab-btn ${subStatusFilter === "VERIFY" ? "active" : ""}" data-sub-filter="VERIFY" type="button">Verify (${sortedPeriodSubs.filter((s) => effectiveSubStatus(s) === "PENDING_VERIFICATION").length})</button>
+          <button class="tab-btn ${subStatusFilter === "UNPAID" ? "active" : ""}" data-sub-filter="UNPAID" type="button">Unpaid / Overdue (${unpaidPeriodSubs.length})</button>
+          <button class="tab-btn ${subStatusFilter === "PAID" ? "active" : ""}" data-sub-filter="PAID" type="button">Paid / Waived (${sortedPeriodSubs.filter((s) => s.status === "PAID" || s.status === "WAIVED").length})</button>
+        </div>
+      </div>`
+        : `
+      <div class="toolbar" style="margin-bottom:14px;">
+        <span class="muted">Review UPI / cash voluntary offerings and issue official receipts</span>
+        <div class="tabs">
+          <button class="tab-btn ${offStatusFilter === "ALL" ? "active" : ""}" data-off-filter="ALL" type="button">All (${state.offerings.length})</button>
+          <button class="tab-btn ${offStatusFilter === "PENDING" ? "active" : ""}" data-off-filter="PENDING" type="button">Pending (${state.offerings.filter((o) => o.status === "PENDING").length})</button>
+          <button class="tab-btn ${offStatusFilter === "SUCCESS" ? "active" : ""}" data-off-filter="SUCCESS" type="button">Verified (${state.offerings.filter((o) => o.status === "SUCCESS").length})</button>
+          <button class="tab-btn ${offStatusFilter === "FAILED" ? "active" : ""}" data-off-filter="FAILED" type="button">Rejected (${state.offerings.filter((o) => o.status === "FAILED").length})</button>
+        </div>
+      </div>`
+    }
 
     <div class="table-wrap">
       ${
         tab === "subscriptions"
           ? `
         <table>
-          <thead><tr><th>Family / Member</th><th>Month</th><th>Amount Due</th><th>Method / Ref</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody>${subRows || `<tr><td colspan="6" class="empty-state">No monthly subscriptions recorded yet.</td></tr>`}</tbody>
+          <thead><tr><th>Family / Member</th><th>Month &amp; Due Date</th><th>Amount</th><th>Method / Ref</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>${subRows || `<tr><td colspan="6" class="empty-state">No monthly dues match this month or filter. Click Generate ${esc(shortMonthFromKey(targetMonthForGen))} Dues to bill active church households.</td></tr>`}</tbody>
         </table>`
           : `
         <table>
           <thead><tr><th>Donor</th><th>Category</th><th>Amount</th><th>Method / Ref</th><th>Status</th><th>Actions</th></tr></thead>
-          <tbody>${offRows || `<tr><td colspan="6" class="empty-state">No offerings recorded yet.</td></tr>`}</tbody>
+          <tbody>${offRows || `<tr><td colspan="6" class="empty-state">No offerings match this filter.</td></tr>`}</tbody>
         </table>`
       }
     </div>
@@ -1176,18 +1584,75 @@ export function renderGivingView(container, state, actions) {
     });
   });
 
+  container.querySelector("#giving-month-select")?.addEventListener("change", (e) => {
+    state.ui.givingMonth = e.target.value;
+    actions.rerender();
+  });
+
+  container.querySelector("#btn-prev-month")?.addEventListener("click", () => {
+    if (selectedMonth !== "ALL") {
+      state.ui.givingMonth = shiftMonthKey(selectedMonth, -1);
+      actions.rerender();
+    }
+  });
+
+  container.querySelector("#btn-next-month")?.addEventListener("click", () => {
+    if (selectedMonth !== "ALL") {
+      state.ui.givingMonth = shiftMonthKey(selectedMonth, 1);
+      actions.rerender();
+    }
+  });
+
+  container.querySelectorAll("[data-sub-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.ui.givingStatusFilter = btn.dataset.subFilter;
+      actions.rerender();
+    });
+  });
+
+  container.querySelectorAll("[data-off-filter]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.ui.givingOffFilter = btn.dataset.offFilter;
+      actions.rerender();
+    });
+  });
+
+  container.querySelector("#btn-generate-dues")?.addEventListener("click", () => {
+    actions.generateFamilyDues(targetMonthForGen);
+  });
+
   container.querySelector("#btn-export-giving")?.addEventListener("click", () => {
     if (tab === "subscriptions") {
       downloadCsv(
-        `grace-ag-monthly-dues-${todayDateKey()}.csv`,
-        ["Family", "Member ID", "Month", "Amount Due", "Amount Paid", "Status", "Receipt"],
-        state.subscriptions.map((s) => [s.familyName || s.memberName, s.membershipId, s.monthYear, s.amountDue, s.amountPaid, s.status, s.receiptNumber])
+        `grace-ag-monthly-dues-${selectedMonth === "ALL" ? todayDateKey() : selectedMonth}.csv`,
+        ["Family", "Member ID", "Month Key", "Month", "Amount Due", "Amount Paid", "Method", "Transaction Ref", "Status", "Receipt"],
+        filteredSubs.map((s) => [
+          s.familyName || s.memberName,
+          s.membershipId,
+          resolveSubMonthKey(s),
+          s.monthYear || monthYearFromKey(resolveSubMonthKey(s)),
+          s.amountDue,
+          s.amountPaid,
+          s.paymentMethod,
+          s.transactionReference,
+          effectiveSubStatus(s),
+          s.receiptNumber
+        ])
       );
     } else {
       downloadCsv(
         `grace-ag-offerings-${todayDateKey()}.csv`,
-        ["Donor", "Member ID", "Category", "Amount", "Method", "Status", "Receipt"],
-        state.offerings.map((o) => [o.donorName, o.membershipId, o.category, o.amount, o.paymentMethod, o.status, o.receiptNumber])
+        ["Donor", "Member ID", "Category", "Amount", "Method", "Transaction Ref", "Status", "Receipt"],
+        filteredOfferings.map((o) => [
+          o.donorName,
+          o.membershipId,
+          o.category,
+          o.amount,
+          o.paymentMethod,
+          o.transactionReference,
+          o.status,
+          o.receiptNumber
+        ])
       );
     }
   });
@@ -1195,9 +1660,119 @@ export function renderGivingView(container, state, actions) {
   container.querySelectorAll("[data-verify-sub]").forEach((btn) => {
     btn.addEventListener("click", () => actions.verifySubscription(btn.dataset.verifySub, true));
   });
+
   container.querySelectorAll("[data-reject-sub]").forEach((btn) => {
-    btn.addEventListener("click", () => actions.verifySubscription(btn.dataset.rejectSub, false));
+    btn.addEventListener("click", () => {
+      const sub = state.subscriptions.find((s) => s.subscriptionId === btn.dataset.rejectSub);
+      if (!sub) return;
+      openModal(
+        `Reject Payment Claim (${sub.monthYear || "Monthly Due"})`,
+        `
+        <form id="modal-reject-sub-form" class="stack-sm">
+          <p class="muted" style="margin:0;">
+            Household: <strong>${esc(sub.familyName || sub.memberName || "Family")}</strong> • Ref: <code>${esc(sub.transactionReference || "—")}</code>
+          </p>
+          <label class="field">
+            <span>Reason shown to household members</span>
+            <input name="reason" maxlength="240" value="Payment reference could not be verified. Please check UTR / cash receipt and resubmit." required />
+          </label>
+          <div class="row-gap" style="justify-content:flex-end;margin-top:8px;">
+            <button class="btn btn-outline" type="button" id="cancel-reject-sub">Cancel</button>
+            <button class="btn btn-danger" type="submit">Reject Claim</button>
+          </div>
+        </form>
+        `,
+        (body) => {
+          body.querySelector("#cancel-reject-sub")?.addEventListener("click", closeModal);
+          body.querySelector("#modal-reject-sub-form")?.addEventListener("submit", async (e) => {
+            e.preventDefault();
+            const fd = new FormData(e.target);
+            await actions.verifySubscription(sub.subscriptionId, false, fd.get("reason"));
+            closeModal();
+          });
+        }
+      );
+    });
   });
+
+  container.querySelectorAll("[data-waive-sub]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sub = state.subscriptions.find((s) => s.subscriptionId === btn.dataset.waiveSub);
+      if (!sub) return;
+      if (confirm(`Waive ${formatCurrency(sub.amountDue)} due for ${sub.familyName || sub.memberName} (${sub.monthYear || "this month"})?`)) {
+        actions.waiveSubscription(sub.subscriptionId);
+      }
+    });
+  });
+
+  container.querySelectorAll("[data-sub-history]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const famKey = btn.dataset.subHistory;
+      const famTitle = btn.dataset.famTitle || "Family";
+      const history = state.subscriptions
+        .filter((s) => (s.familyId || s.uid) === famKey)
+        .sort((a, b) => resolveSubMonthKey(b).localeCompare(resolveSubMonthKey(a)));
+      const totalPaid = history
+        .filter((s) => s.status === "PAID")
+        .reduce((sum, s) => sum + Number(s.amountPaid || s.amountDue || 0), 0);
+      const unpaidList = history.filter((s) => {
+        const eff = effectiveSubStatus(s);
+        return (eff === "PENDING" || eff === "OVERDUE") && Number(s.amountDue || 0) > 0;
+      });
+      const totalDue = unpaidList.reduce((sum, s) => sum + Number(s.amountDue || 0), 0);
+      const overdueCount = unpaidList.filter((s) => effectiveSubStatus(s) === "OVERDUE").length;
+
+      const histRows = history
+        .map((h) => {
+          const eff = effectiveSubStatus(h);
+          return `
+          <tr>
+            <td>
+              <strong>${esc(h.monthYear || monthYearFromKey(resolveSubMonthKey(h)) || "—")}</strong>
+              ${h.paidDate ? `<div class="muted">Paid ${esc(h.paidDate)}</div>` : h.dueDate ? `<div class="muted">Due ${esc(h.dueDate)}</div>` : ""}
+            </td>
+            <td>
+              <strong>${formatCurrency(h.status === "PAID" && h.amountPaid ? h.amountPaid : h.amountDue)}</strong>
+              ${h.paidByName ? `<div class="muted">By ${esc(h.paidByName)}</div>` : ""}
+            </td>
+            <td>
+              ${statusBadge(eff)}
+              ${h.receiptNumber ? `<div class="muted">${esc(h.receiptNumber)}</div>` : ""}
+              ${h.rejectionReason ? `<div class="muted" style="color:var(--rose-700);">${esc(h.rejectionReason)}</div>` : ""}
+            </td>
+          </tr>
+        `;
+        })
+        .join("");
+
+      openModal(
+        `Monthly Due History — ${famTitle}`,
+        `
+        <div class="stack-sm">
+          <div class="switch-row">
+            <div>
+              <strong>Total Paid: ${formatCurrency(totalPaid)}</strong>
+              <div class="muted">${history.filter((s) => s.status === "PAID").length} paid • ${history.length} total cycle(s)</div>
+            </div>
+            <div style="text-align:right;">
+              <strong style="color:${totalDue > 0 ? "var(--rose-700)" : "var(--emerald-700)"};">
+                ${totalDue > 0 ? `Due: ${formatCurrency(totalDue)}` : "All Clear"}
+              </strong>
+              ${overdueCount > 0 ? `<div class="muted" style="color:var(--rose-700);">${overdueCount} overdue</div>` : ""}
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Month</th><th>Amount</th><th>Status / Receipt</th></tr></thead>
+              <tbody>${histRows || `<tr><td colspan="3" class="empty-state">No monthly history yet.</td></tr>`}</tbody>
+            </table>
+          </div>
+        </div>
+        `
+      );
+    });
+  });
+
   container.querySelectorAll("[data-verify-off]").forEach((btn) => {
     btn.addEventListener("click", () => actions.verifyOffering(btn.dataset.verifyOff, btn.dataset.status));
   });
@@ -1218,6 +1793,7 @@ export function renderEventsView(container, state, actions) {
             <button class="btn btn-danger btn-sm" data-delete-event="${esc(ev.eventId)}" type="button">Delete</button>
           </div>
         </div>
+        ${renderAttachmentThumbHtml(ev.imageUrl, ev.titleEnglish, "data-remove-ev-img", ev.eventId)}
         ${ev.descriptionEnglish ? `<p style="margin:0;">${esc(ev.descriptionEnglish)}</p>` : ""}
       </div>
     `
@@ -1272,18 +1848,41 @@ export function renderEventsView(container, state, actions) {
             <span>Description</span>
             <textarea name="descriptionEnglish" placeholder="Event schedule and notes..."></textarea>
           </label>
+          <div class="card" style="padding:12px;background:#f8fafc;">
+            <strong style="font-size:13px;">Event Poster / Flyer (Optional — Gallery or Google Drive Link)</strong>
+            <div class="stack-sm" style="margin-top:8px;">
+              <label class="field">
+                <span>Upload Poster (Auto-Compressed)</span>
+                <input type="file" accept="image/*" data-attach-file />
+              </label>
+              <label class="field">
+                <span>Or Paste Google Drive / HTTPS Image Link (0 KB DB storage)</span>
+                <input type="url" data-attach-link placeholder="https://drive.google.com/file/d/.../view" />
+              </label>
+              <div class="muted" data-attach-status style="font-size:12px;"></div>
+              <div data-attach-preview-wrap style="display:none;">
+                <img data-attach-preview-img alt="Event poster preview" style="width:100%;max-height:150px;object-fit:cover;border-radius:8px;margin-bottom:6px;" />
+                <button class="btn btn-outline btn-sm" data-attach-clear type="button">Remove Image</button>
+              </div>
+            </div>
+          </div>
           <button class="btn btn-primary btn-lg" type="submit">Publish Event</button>
         </form>
       </section>
 
       <section class="stack-sm">
         <h3 class="card-title">Upcoming &amp; Scheduled Events (${state.events.length})</h3>
+        ${renderStorageSummaryBar(state.events, "Events", "cleanup-ev")}
         ${list || `<div class="card empty-state">No church events created yet.</div>`}
       </section>
     </div>
   `;
 
-  container.querySelector("#event-form")?.addEventListener("submit", async (e) => {
+  const evAttachState = { imageUrl: "" };
+  const evForm = container.querySelector("#event-form");
+  const evPicker = evForm ? bindHybridAttachmentInputs(evForm, evAttachState) : null;
+
+  evForm?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
     const ok = await actions.createEvent({
@@ -1294,15 +1893,43 @@ export function renderEventsView(container, state, actions) {
       startTime: fd.get("startTime"),
       venue: fd.get("venue"),
       capacity: Number(fd.get("capacity") || 300),
-      descriptionEnglish: fd.get("descriptionEnglish")
+      descriptionEnglish: fd.get("descriptionEnglish"),
+      imageUrl: evAttachState.imageUrl
     });
-    if (ok) e.target.reset();
+    if (ok) {
+      e.target.reset();
+      evPicker?.reset();
+    }
   });
 
   container.querySelectorAll("[data-delete-event]").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (confirm("Delete this event?")) actions.deleteEvent(btn.dataset.deleteEvent);
+      if (confirm("Delete this event and any attached image?")) actions.deleteEvent(btn.dataset.deleteEvent);
     });
+  });
+
+  container.querySelectorAll("[data-remove-ev-img]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (confirm("Remove only the event flyer to free storage? Event details and RSVPs will stay intact.")) {
+        actions.removeEventImage(btn.dataset.removeEvImg);
+      }
+    });
+  });
+
+  container.querySelector("#cleanup-ev-old")?.addEventListener("click", () => {
+    if (confirm("Clear uploaded event images older than 30 days? Event details, RSVPs & Drive links remain intact.")) {
+      actions.cleanupEventImages(30);
+    }
+  });
+
+  container.querySelector("#cleanup-ev-all")?.addEventListener("click", () => {
+    if (confirm("Clear ALL uploaded event images? Event details, RSVPs & Drive links remain intact.")) {
+      actions.cleanupEventImages(0);
+    }
+  });
+
+  container.querySelectorAll("[data-zoom-img]").forEach((imgEl) => {
+    imgEl.addEventListener("click", () => openImageLightbox(imgEl.dataset.zoomImg, imgEl.dataset.zoomTitle));
   });
 }
 

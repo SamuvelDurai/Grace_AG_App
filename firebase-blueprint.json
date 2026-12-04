@@ -127,6 +127,8 @@
         "bodyTamil": { "type": "string", "required": true },
         "bodyEnglish": { "type": "string", "required": true },
         "category": { "type": "string", "required": true },
+        "imageUrl": { "type": "string", "required": false },
+        "createdAtMillis": { "type": "integer", "required": false },
         "createdBy": { "type": "string", "required": true },
         "createdAt": { "type": "timestamp", "required": true }
       }
@@ -186,6 +188,34 @@
         "createdAt": { "type": "timestamp", "required": true }
       }
     },
+    "MonthlySubscription": {
+      "collection": "subscriptions",
+      "documentId": "subscriptionId",
+      "fields": {
+        "subscriptionId": { "type": "string", "required": true },
+        "churchId": { "type": "string", "required": true },
+        "uid": { "type": "string", "required": true },
+        "familyId": { "type": "string", "required": false },
+        "familyName": { "type": "string", "required": false },
+        "familyMemberCount": { "type": "integer", "required": false },
+        "memberName": { "type": "string", "required": false },
+        "membershipId": { "type": "string", "required": false },
+        "monthKey": { "type": "string", "required": false },
+        "monthYear": { "type": "string", "required": false },
+        "amountDue": { "type": "number", "required": true },
+        "amountPaid": { "type": "number", "required": false },
+        "status": { "type": "string", "enum": ["PAID", "PENDING", "PENDING_VERIFICATION", "OVERDUE", "WAIVED"], "required": true },
+        "dueDate": { "type": "string", "required": false },
+        "paidDate": { "type": "string", "required": false },
+        "paidByUid": { "type": "string", "required": false },
+        "paidByName": { "type": "string", "required": false },
+        "paymentMethod": { "type": "string", "required": false },
+        "transactionReference": { "type": "string", "required": false },
+        "receiptNumber": { "type": "string", "required": false },
+        "rejectionReason": { "type": "string", "required": false },
+        "updatedAt": { "type": "timestamp", "required": false }
+      }
+    },
     "ChurchEvent": {
       "collection": "events",
       "documentId": "eventId",
@@ -202,6 +232,8 @@
         "registeredCount": { "type": "integer", "required": true },
         "attendeeIds": { "type": "array", "required": false },
         "category": { "type": "string", "enum": ["SUNDAY_SERVICE", "FASTING_PRAYER", "YOUTH_EVENT", "OUTREACH_MISSION", "SPECIAL_FESTIVAL", "OTHER_EVENT"], "required": false },
+        "imageUrl": { "type": "string", "required": false },
+        "createdAtMillis": { "type": "integer", "required": false },
         "createdAt": { "type": "timestamp", "required": false },
         "updatedAt": { "type": "timestamp", "required": true }
       }

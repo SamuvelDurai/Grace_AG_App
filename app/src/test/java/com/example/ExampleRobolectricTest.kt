@@ -58,6 +58,7 @@ class ExampleRobolectricTest {
         .build()
       FirebaseAuth.getInstance(app).useEmulator("127.0.0.1", 9099)
     }
+    FirebaseAuth.getInstance().signOut()
   }
 
   @Test
@@ -363,15 +364,16 @@ class ExampleRobolectricTest {
   fun `church admin repository saves church config updates accounts and records audit logs`() = runBlocking {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val repo = com.example.data.admin.ChurchAdminRepository(context)
-    val initialConfig = repo.observeChurchConfig().first()
+    val localChurchId = "church_local_isolated"
+    val initialConfig = repo.observeChurchConfig(localChurchId).first()
     assertEquals("GRACE AG", initialConfig.name)
 
     val saved = repo.saveChurchConfig(
-      initialConfig.copy(name = "Grace Cathedral", monthlyDuesAmount = 650.0),
+      initialConfig.copy(churchId = localChurchId, name = "Grace Cathedral", monthlyDuesAmount = 650.0),
       actorName = "Super Admin"
     ).getOrThrow()
     assertEquals("Grace Cathedral", saved.name)
-    assertEquals(650.0, repo.observeChurchConfig().first().monthlyDuesAmount, 0.01)
+    assertEquals(650.0, repo.observeChurchConfig(localChurchId).first().monthlyDuesAmount, 0.01)
 
     repo.updateUserRoleAndStatus(
       uid = "local_member_1",
@@ -489,7 +491,7 @@ class ExampleRobolectricTest {
     )
     assertTrue(financeCsv.contains("Family Name,Family ID,Members,Head Member"))
     assertTrue(financeCsv.contains("Daniel Raj Family,fam_u_fam_1,3,Daniel Raj"))
-    assertTrue(financeCsv.contains("Sarah Daniel,REC-FAM-001"))
+    assertTrue(financeCsv.contains("Sarah Daniel,,,REC-FAM-001"))
   }
 
   @Test
@@ -973,4 +975,195 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithTag("notif_center_notices_switch").assertExists()
     composeTestRule.onNodeWithTag("notif_center_close_button").assertExists()
   }
+
+  @Test
+  fun `finance calendar detects overdue cycles across month rollover and summarizes dues accurately`() {
+    val calNov05 = java.util.Calendar.getInstance().apply {
+      clear()
+      set(2026, java.util.Calendar.NOVEMBER, 5, 10, 0)
+    }.time
+    val calNov11 = java.util.Calendar.getInstance().apply {
+      clear()
+      set(2026, java.util.Calendar.NOVEMBER, 11, 10, 0)
+    }.time
+    val calDec03 = java.util.Calendar.getInstance().apply {
+      clear()
+      set(2026, java.util.Calendar.DECEMBER, 3, 10, 0)
+    }.time
+
+    val novBillPending = com.example.core.model.MonthlySubscription(
+      subscriptionId = "sub_fam_a_2026_11",
+      familyId = "fam_a",
+      monthKey = "2026_11",
+      monthYear = "November 2026",
+      amountDue = 500.0,
+      status = com.example.core.model.SubscriptionStatus.PENDING
+    )
+    val octBillPaid = com.example.core.model.MonthlySubscription(
+      subscriptionId = "sub_fam_a_2026_10",
+      familyId = "fam_a",
+      monthKey = "2026_10",
+      monthYear = "October 2026",
+      amountDue = 500.0,
+      amountPaid = 500.0,
+      status = com.example.core.model.SubscriptionStatus.PAID
+    )
+
+    // Before 10th of current month -> PENDING; after 10th -> OVERDUE; next month -> OVERDUE
+    assertEquals(com.example.core.model.SubscriptionStatus.PENDING, novBillPending.effectiveStatus(calNov05))
+    assertEquals(com.example.core.model.SubscriptionStatus.OVERDUE, novBillPending.effectiveStatus(calNov11))
+    assertEquals(com.example.core.model.SubscriptionStatus.OVERDUE, novBillPending.effectiveStatus(calDec03))
+    assertEquals(com.example.core.model.SubscriptionStatus.PAID, octBillPaid.effectiveStatus(calDec03))
+
+    // In December, October PAID does NOT mark December PAID; unbilled December + overdue November sum correctly
+    val summary = com.example.core.model.FinanceCalendar.summarizeHouseholdDues(
+      subscriptions = listOf(octBillPaid, novBillPending),
+      familyId = "fam_a",
+      configuredDuesAmount = 600.0,
+      now = calDec03
+    )
+    assertFalse(summary.currentMonthBilled)
+    assertEquals(com.example.core.model.SubscriptionStatus.PENDING, summary.currentMonthEffectiveStatus)
+    assertEquals(1, summary.overdueBillsCount)
+    assertEquals(1100.0, summary.totalOutstandingAmount, 0.01)
+    assertEquals(listOf("2026_11", "2026_12"), summary.outstandingMonthKeys)
+  }
+
+  @Test
+  fun `finance repository supports targeted past month payment rejection with reason waive and offering cap`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val financeRepo = com.example.data.finance.FinanceRepository(context)
+    com.example.core.util.ChurchIdGenerator.resetLocalCountersForTest()
+
+    val members = listOf(
+      com.example.core.model.BelieverMember(
+        memberId = "m_hist_1",
+        uid = "u_hist_1",
+        membershipId = "GAG-2026-0301",
+        fullName = "Joseph Paul",
+        familyId = "fam_hist_1",
+        familyName = "Paul Family",
+        familyRole = "FAMILY_HEAD"
+      )
+    )
+
+    // Generate two distinct cycles: past overdue month and current month
+    financeRepo.generateMonthlyFamilySubscriptions(
+      members = members,
+      amountDue = 500.0,
+      monthKey = "2026_10",
+      monthYear = "October 2026"
+    ).getOrThrow()
+    financeRepo.generateMonthlyFamilySubscriptions(
+      members = members,
+      amountDue = 500.0,
+      monthKey = "2026_12",
+      monthYear = "December 2026"
+    ).getOrThrow()
+
+    // Submit payment specifically for October 2026 (even without pre-existing ID lookup)
+    val octSub = financeRepo.submitFamilySubscriptionPayment(
+      existingSubscriptionId = "sub_fam_hist_1_2026_10",
+      familyId = "fam_hist_1",
+      familyName = "Paul Family",
+      familyMemberCount = 1,
+      payerUid = "u_hist_1",
+      payerName = "Joseph Paul",
+      membershipId = "GAG-2026-0301",
+      amountDue = 500.0,
+      paymentMethod = com.example.core.model.PaymentMethod.UPI_ONLINE,
+      transactionReference = "UTROCTOBER123",
+      targetMonthKey = "2026_10",
+      targetMonthYear = "October 2026"
+    ).getOrThrow()
+    assertEquals("2026_10", octSub.monthKey)
+    assertTrue(octSub.receiptNumber.startsWith("REQ-SUB-202610-"))
+
+    // Pastor rejects October claim with reason -> rejectionReason persisted
+    val rejected = financeRepo.rejectSubscriptionPayment(
+      subscriptionId = octSub.subscriptionId,
+      reason = "UTR amount did not match"
+    ).getOrThrow()
+    assertEquals(com.example.core.model.SubscriptionStatus.PENDING, rejected.status)
+    assertEquals("UTR amount did not match", rejected.rejectionReason)
+    assertEquals("", rejected.transactionReference)
+
+    // Pastor waives December bill -> status becomes WAIVED
+    val waivedDec = financeRepo.waiveSubscription(
+      subscriptionId = "sub_fam_hist_1_2026_12",
+      note = "Exempt for medical aid"
+    ).getOrThrow()
+    assertEquals(com.example.core.model.SubscriptionStatus.WAIVED, waivedDec.status)
+
+    // Excessive offering above MAX_OFFERING_AMOUNT is rejected
+    val overLimit = financeRepo.submitOffering(
+      uid = "u_hist_1",
+      donorName = "Joseph Paul",
+      membershipId = "GAG-2026-0301",
+      category = com.example.core.model.OfferingCategory.TITHE,
+      amount = 10_000_001.0,
+      paymentMethod = com.example.core.model.PaymentMethod.UPI_ONLINE,
+      note = "Test",
+      transactionReference = "UTR99999999"
+    )
+    assertTrue(overLimit.isFailure)
+  }
+
+  @Test
+  fun `attachment media helper compresses posters validates drive links estimates storage and parses legacy categories`() {
+    val helper = com.example.core.util.AttachmentMediaHelper
+
+    // 1. Compress bitmap into valid Data URI under MAX_DATA_URI_CHARS
+    val bitmap = android.graphics.Bitmap.createBitmap(1600, 1200, android.graphics.Bitmap.Config.ARGB_8888)
+    bitmap.eraseColor(android.graphics.Color.rgb(30, 80, 150))
+    val dataUri = helper.encodePosterBitmapToDataUri(bitmap)
+    assertTrue(dataUri.startsWith("data:image/jpeg;base64,"))
+    assertTrue(dataUri.length <= helper.MAX_DATA_URI_CHARS)
+    assertTrue(helper.isInlineUploadedImage(dataUri))
+    assertFalse(helper.isExternalImageLink(dataUri))
+    assertTrue(helper.estimateInlineStorageBytes(dataUri) > 0L)
+    assertTrue(helper.formatStorageSize(helper.estimateInlineStorageBytes(dataUri)).contains("KB"))
+
+    // 2. Google Drive share link normalizes to high-res thumbnail and uses 0 inline storage
+    val driveInput = "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz12345/view?usp=sharing"
+    val normalized = helper.normalizeAttachmentImageUrl(driveInput).getOrThrow()
+    assertTrue(normalized.startsWith("https://drive.google.com/thumbnail?id=1AbCdEfGhIjKlMnOpQrStUvWxYz12345"))
+    assertTrue(helper.isExternalImageLink(normalized))
+    assertFalse(helper.isInlineUploadedImage(normalized))
+    assertEquals(0L, helper.estimateInlineStorageBytes(normalized))
+
+    // 3. Unsafe URLs are rejected cleanly
+    assertTrue(helper.normalizeAttachmentImageUrl("javascript:alert(1)").isFailure)
+    assertTrue(helper.normalizeAttachmentImageUrl("http://insecure.example.com/img.jpg").isFailure)
+
+    // 4. 30-day age check
+    val now = 1_730_000_000_000L
+    val oldTs = now - (35L * 24L * 60L * 60L * 1000L)
+    val recentTs = now - (5L * 24L * 60L * 60L * 1000L)
+    assertTrue(helper.isOlderThanDays(oldTs, 30, now))
+    assertFalse(helper.isOlderThanDays(recentTs, 30, now))
+
+    // 5. Legacy Web Portal announcement category strings map safely without throwing
+    assertEquals(
+      com.example.core.model.AnnouncementCategory.GENERAL_NOTICE,
+      com.example.core.model.AnnouncementCategory.fromStringOrDefault("GENERAL")
+    )
+    assertEquals(
+      com.example.core.model.AnnouncementCategory.EMERGENCY_NOTICE,
+      com.example.core.model.AnnouncementCategory.fromStringOrDefault("EMERGENCY")
+    )
+    assertEquals(
+      com.example.core.model.AnnouncementCategory.SPECIAL_EVENT,
+      com.example.core.model.AnnouncementCategory.fromStringOrDefault("SPECIAL_MEETING")
+    )
+    assertEquals(
+      com.example.core.model.AnnouncementCategory.YOUTH_MEETING,
+      com.example.core.model.AnnouncementCategory.fromStringOrDefault("YOUTH_FELLOWSHIP")
+    )
+    assertEquals(
+      com.example.core.model.AnnouncementCategory.GENERAL_NOTICE,
+      com.example.core.model.AnnouncementCategory.fromStringOrDefault("UNKNOWN_CUSTOM_VALUE")
+    )
+  }
 }
+

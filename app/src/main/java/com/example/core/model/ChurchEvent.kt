@@ -1,5 +1,10 @@
 package com.example.core.model
 
+import androidx.annotation.Keep
+import com.google.firebase.firestore.IgnoreExtraProperties
+
+@Keep
+@IgnoreExtraProperties
 data class ChurchEvent(
   val eventId: String = "",
   val churchId: String = "church_main",
@@ -17,7 +22,9 @@ data class ChurchEvent(
   val attendeeIds: List<String> = emptyList(),
   val isRegisteredByCurrentUser: Boolean = false,
   val organizer: String = "Church Youth & Fellowship Ministry",
-  val category: EventCategory = EventCategory.SPECIAL_FESTIVAL
+  val category: EventCategory = EventCategory.SPECIAL_FESTIVAL,
+  val imageUrl: String = "",
+  val createdAtMillis: Long = 0L
 )
 
 enum class EventCategory {
@@ -35,5 +42,12 @@ enum class EventCategory {
     OUTREACH_MISSION -> if (isTamil) "சுவிசேஷ ஊழியம்" else "Outreach"
     SPECIAL_FESTIVAL -> if (isTamil) "சிறப்பு பெருவிழா" else "Special Event"
     OTHER_EVENT -> if (isTamil) "மற்ற நிகழ்வு" else "Other Event"
+  }
+
+  companion object {
+    fun fromStringOrDefault(raw: String?): EventCategory {
+      val clean = raw?.trim()?.uppercase().orEmpty()
+      return entries.firstOrNull { it.name == clean } ?: OTHER_EVENT
+    }
   }
 }

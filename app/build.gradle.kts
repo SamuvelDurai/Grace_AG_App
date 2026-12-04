@@ -17,8 +17,8 @@ android {
     applicationId = "com.aistudio.churchconnect.chcapp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 6
-    versionName = "1.5"
+    versionCode = 7
+    versionName = "1.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -75,6 +75,10 @@ tasks.withType<Test> {
   failFast = true
   timeout.set(Duration.ofMinutes(2))
   testLogging { events("passed", "failed", "skipped") }
+  systemProperty(
+    "robolectric.dependency.repo.url",
+    "https://maven-central.storage-download.googleapis.com/maven2"
+  )
 }
 
 // Configure the Secrets Gradle Plugin to use .env and .env.example files

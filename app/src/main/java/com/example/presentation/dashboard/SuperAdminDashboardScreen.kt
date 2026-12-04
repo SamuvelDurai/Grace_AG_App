@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Church
 import androidx.compose.material.icons.filled.DeleteForever
@@ -176,6 +177,7 @@ fun SuperAdminDashboardScreen(
   var selectedTab by remember { mutableIntStateOf(0) }
   var showNotificationCenter by remember { mutableStateOf(false) }
   var isViewingProfile by remember { mutableStateOf(false) }
+  var activeContentOverlay by remember { mutableStateOf<String?>(null) } // "announcements" | "events"
   val actorName = userProfile.displayName.ifBlank { "Super Admin" }
   val churchId = userProfile.churchId.ifBlank { "church_main" }
   val churchConfig by churchAdminRepository.observeChurchConfig(churchId)
@@ -214,6 +216,58 @@ fun SuperAdminDashboardScreen(
       ),
       onNavigateBack = { isViewingProfile = false }
     )
+    return
+  }
+
+  if (activeContentOverlay != null) {
+    val overlay = activeContentOverlay!!
+    BackHandler { activeContentOverlay = null }
+    Scaffold(
+      topBar = {
+        TopAppBar(
+          navigationIcon = {
+            IconButton(
+              onClick = { activeContentOverlay = null },
+              modifier = Modifier.size(48.dp).testTag("admin_overlay_back_button")
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back to Admin Dashboard",
+                tint = ClassicChurchBlue
+              )
+            }
+          },
+          title = {
+            Text(
+              text = if (overlay == "announcements") "Manage Church Notices" else "Manage Church Events",
+              style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.Bold,
+                color = TextDeepNavy
+              )
+            )
+          },
+          colors = TopAppBarDefaults.topAppBarColors(containerColor = SurfaceWhite)
+        )
+      },
+      containerColor = CleanBackground
+    ) { overlayPadding ->
+      if (overlay == "announcements") {
+        com.example.presentation.announcement.PastorAnnouncementsScreen(
+          announcementRepository = announcementRepository,
+          pastorName = actorName,
+          churchId = churchId,
+          modifier = Modifier.padding(overlayPadding)
+        )
+      } else {
+        com.example.presentation.event.PastorEventsScreen(
+          churchEventRepository = churchEventRepository,
+          memberRepository = memberRepository,
+          currentLanguage = currentLanguage,
+          churchId = churchId,
+          modifier = Modifier.padding(overlayPadding)
+        )
+      }
+    }
     return
   }
 
@@ -498,7 +552,9 @@ fun SuperAdminDashboardScreen(
               currentLanguage = currentLanguage,
               onNavigateToAccounts = { selectedTab = 1 },
               onNavigateToChurchConfig = { selectedTab = 2 },
-              onNavigateToAuditLogs = { selectedTab = 3 }
+              onNavigateToAuditLogs = { selectedTab = 3 },
+              onOpenAnnouncements = { activeContentOverlay = "announcements" },
+              onOpenEvents = { activeContentOverlay = "events" }
             )
             1 -> AdminAccountsTab(
               churchAdminRepository = churchAdminRepository,
@@ -545,14 +601,16 @@ private fun SuperAdminOverviewTab(
   currentLanguage: String,
   onNavigateToAccounts: () -> Unit,
   onNavigateToChurchConfig: () -> Unit,
-  onNavigateToAuditLogs: () -> Unit
+  onNavigateToAuditLogs: () -> Unit,
+  onOpenAnnouncements: () -> Unit = {},
+  onOpenEvents: () -> Unit = {}
 ) {
   val churchConfig by churchAdminRepository.observeChurchConfig(churchId)
     .collectAsState(initial = ChurchConfig(churchId = churchId))
   val accounts by churchAdminRepository.observeManagedUsers(churchId).collectAsState(initial = emptyList())
   val members by memberRepository.observeAllMembers(churchId).collectAsState(initial = emptyList())
   val groups by fellowshipRepository.observeFellowshipGroups().collectAsState(initial = emptyList())
-  val events by churchEventRepository.observeEvents().collectAsState(initial = emptyList())
+  val events by churchEventRepository.observeEvents(churchId).collectAsState(initial = emptyList())
   val logs by churchAdminRepository.observeAuditLogs(churchId).collectAsState(initial = emptyList())
   val churchCelebrations by memberRepository.celebrationRepository
     .observeChurchCelebrations(churchId)
@@ -680,6 +738,34 @@ private fun SuperAdminOverviewTab(
             Icon(imageVector = Icons.Default.PersonAdd, contentDescription = null, tint = TextWhite, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(8.dp))
             Text("Create Pastor & Manage Accounts", color = TextWhite, fontWeight = FontWeight.Bold)
+          }
+          Spacer(modifier = Modifier.height(10.dp))
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+          ) {
+            OutlinedButton(
+              onClick = onOpenAnnouncements,
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, ClassicChurchBlue),
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("admin_manage_announcements_button")
+            ) {
+              Text("Notices & Media", color = ClassicChurchBlue, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
+            OutlinedButton(
+              onClick = onOpenEvents,
+              shape = RoundedCornerShape(10.dp),
+              border = BorderStroke(1.dp, ClassicChurchBlue),
+              modifier = Modifier
+                .weight(1f)
+                .heightIn(min = 48.dp)
+                .testTag("admin_manage_events_button")
+            ) {
+              Text("Events & Media", color = ClassicChurchBlue, fontWeight = FontWeight.Bold, maxLines = 1)
+            }
           }
         }
       }
