@@ -160,6 +160,7 @@ import com.example.presentation.auth.AuthViewModel
 import com.example.presentation.fellowship.FellowshipScreen
 import com.example.presentation.finance.OfferingPaymentDialog
 import com.example.presentation.member.BelieverProfileDetailScreen
+import com.example.presentation.member.BelieverProfileSummaryCard
 import com.example.presentation.member.ConnectFamilyMemberDialog
 import com.example.presentation.common.ChurchLogoImage
 import com.example.presentation.member.DigitalMembershipCardDialog
@@ -1996,86 +1997,11 @@ private fun BelieverProfileTab(
     }
 
     item {
-      Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        border = BorderStroke(1.dp, SoftBlueBorder)
-      ) {
-        Column(modifier = Modifier.padding(22.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            MemberAvatar(
-              photoUrl = member.profilePhotoUrl,
-              displayName = member.fullName.ifBlank { userProfile.displayName },
-              size = 64.dp,
-              onClick = onEditProfile
-            )
-            Spacer(modifier = Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text(
-                text = member.fullName.ifBlank { userProfile.displayName.ifBlank { "Church Member" } },
-                style = MaterialTheme.typography.titleLarge.copy(
-                  fontWeight = FontWeight.Bold,
-                  color = TextDeepNavy
-                )
-              )
-              Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = SoftBlueContainer
-              ) {
-                Text(
-                  text = stringResource(id = R.string.membership_id_label, member.membershipId),
-                  style = MaterialTheme.typography.bodySmall.copy(
-                    color = ClassicChurchBlue,
-                    fontWeight = FontWeight.Bold
-                  ),
-                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                )
-              }
-            }
-          }
-          Spacer(modifier = Modifier.height(4.dp))
-          if (member.phoneNumber.isNotBlank()) {
-            Text("Phone: ${member.phoneNumber}", style = MaterialTheme.typography.bodySmall.copy(color = TextSlate))
-          }
-          if (member.email.isNotBlank()) {
-            Text("Email: ${member.email}", style = MaterialTheme.typography.bodySmall.copy(color = TextSlate))
-          }
-          if (member.dateOfBirth.isNotBlank() || member.gender.isNotBlank()) {
-            val bioParts = listOfNotNull(
-              member.dateOfBirth.takeIf { it.isNotBlank() }?.let { "DOB: $it" },
-              member.gender.takeIf { it.isNotBlank() }
-            ).joinToString(" • ")
-            Text(bioParts, style = MaterialTheme.typography.bodySmall.copy(color = TextSlate))
-          }
-          if (member.address.isNotBlank()) {
-            Text("Address: ${member.address}", style = MaterialTheme.typography.bodySmall.copy(color = TextSlate))
-          }
-          if (member.baptismStatus.isNotBlank()) {
-            val baptismText = buildString {
-              append("Baptism: ${member.baptismStatus.replace('_', ' ')}")
-              if (member.baptismDate.isNotBlank()) append(" (${member.baptismDate})")
-              if (member.baptismPlace.isNotBlank()) append(" • ${member.baptismPlace}")
-            }
-            Text(baptismText, style = MaterialTheme.typography.bodySmall.copy(color = ClassicChurchBlue, fontWeight = FontWeight.SemiBold))
-          }
-          val familyLine = listOfNotNull(
-            member.fatherName.takeIf { it.isNotBlank() }?.let { "Father: $it" },
-            member.motherName.takeIf { it.isNotBlank() }?.let { "Mother: $it" },
-            member.spouseName.takeIf { it.isNotBlank() }?.let { "Spouse: $it" }
-          ).joinToString(" • ")
-          if (familyLine.isNotBlank()) {
-            Text(familyLine, style = MaterialTheme.typography.bodySmall.copy(color = TextSlate))
-          }
-          if (member.ministryGroup.isNotBlank()) {
-            Text("Ministry / Cell: ${member.ministryGroup}", style = MaterialTheme.typography.bodySmall.copy(color = TextSlate))
-          }
-        }
-      }
+      BelieverProfileSummaryCard(
+        userProfile = userProfile,
+        member = member,
+        onEditProfile = onEditProfile
+      )
     }
 
     // My Church Family Card

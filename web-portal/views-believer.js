@@ -20,6 +20,19 @@ import {
   resolveSubMonthKey
 } from "./views-pastor.js";
 
+const VOLUNTEER_GROUPS = [
+  "Worship & Choir",
+  "Youth Ministry",
+  "Sunday School",
+  "Women's Fellowship",
+  "Men's Fellowship",
+  "Prayer & Intercession",
+  "Outreach & Evangelism",
+  "Media & Tech",
+  "Ushering & Hospitality",
+  "Area Care Cell"
+];
+
 function isTamil(state) {
   return state.ui?.lang === "ta";
 }
@@ -161,18 +174,6 @@ export function renderBelieverOnboardingView(container, state, actions) {
     return;
   }
 
-  const VOLUNTEER_GROUPS = [
-    "Worship & Choir",
-    "Youth Ministry",
-    "Sunday School",
-    "Women's Fellowship",
-    "Men's Fellowship",
-    "Prayer & Intercession",
-    "Outreach & Evangelism",
-    "Media & Tech",
-    "Ushering & Hospitality",
-    "Area Care Cell"
-  ];
 
   container.innerHTML = `
     <div class="believer-shell-card" style="max-width:640px;">
@@ -1208,8 +1209,38 @@ export function renderBelieverProfileView(container, state, actions) {
   const church = state.churchConfig || {};
   const displayName = member.fullName || profile.displayName || "Believer";
   const membershipId = member.membershipId || profile.membershipId || "Pending ID";
+  const resolvedPhone = member.phoneNumber || profile.phoneNumber || "";
+  const resolvedEmail = member.email || profile.email || "";
   const photo = resolvePhotoUrl(member.profilePhotoUrl, profile.photoUrl);
   const dependents = Array.isArray(family?.dependentMembers) ? family.dependentMembers : [];
+
+  const maritalStatus = String(member.maritalStatus || "SINGLE").toUpperCase();
+  const maritalLabel = maritalStatus === "MARRIED" ? "Married" : maritalStatus === "WIDOWED" ? "Widowed" : "Single";
+  const savedChildren = Array.isArray(member.children) ? member.children : [];
+  const savedChildrenCount = Math.min(10, Math.max(Number(member.childrenCount || 0), savedChildren.length));
+  const savedBaptismStatus = String(member.baptismStatus || "NOT_BAPTIZED");
+  const savedGroups = Array.isArray(member.volunteeredGroups) && member.volunteeredGroups.length > 0
+    ? member.volunteeredGroups
+    : VOLUNTEER_GROUPS.filter((grp) => String(member.ministryGroup || "").toLowerCase().includes(grp.toLowerCase()));
+  const formattedAddress = [member.address, member.pincode ? `PIN: ${member.pincode}` : ""].filter(Boolean).join(", ");
+
+  const hasIncompleteProfile = !member.occupation || !member.pincode || !member.address || !member.dateOfBirth || !member.gender || !member.acceptedChurchDoctrine || !member.committedToTitheOffering;
+
+  const infoRow = (label, value) => `
+    <div style="display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid #eef2f7;font-size:13px;">
+      <span class="muted" style="flex:0 0 42%;">${esc(label)}</span>
+      <span style="flex:1;text-align:right;font-weight:${value ? "600" : "400"};color:${value ? "var(--navy-950)" : "var(--muted)"};">
+        ${esc(value || "Not added yet")}
+      </span>
+    </div>
+  `;
+
+  const commitRow = (label, checked) => `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:10px;border:1px solid ${checked ? "#86efac" : "var(--border)"};background:${checked ? "#f0fdf4" : "#f8fafc"};font-size:13px;">
+      <span style="font-weight:${checked ? "600" : "400"};color:var(--navy-950);">${checked ? "✅" : "⬜"} ${esc(label)}</span>
+      <span class="badge ${checked ? "badge-green" : "badge-gray"}">${checked ? "Accepted" : "Pending"}</span>
+    </div>
+  `;
 
   container.innerHTML = `
     <div class="believer-page stack">
@@ -1226,12 +1257,13 @@ export function renderBelieverProfileView(container, state, actions) {
           <div>
             <div style="font-size:19px;font-weight:800;color:var(--white);">${esc(displayName)}</div>
             <div style="font-size:13px;color:var(--gold-500);font-weight:700;letter-spacing:0.05em;">${esc(membershipId)}</div>
+            ${member.occupation ? `<div style="font-size:12px;color:rgba(255,255,255,0.82);margin-top:2px;">${esc(member.occupation)}</div>` : ""}
           </div>
         </div>
         <div class="id-card-meta">
           <div>
             <div style="font-size:10.5px;opacity:0.7;">PHONE</div>
-            <div style="font-weight:700;">${esc(member.phoneNumber || profile.phoneNumber || "—")}</div>
+            <div style="font-weight:700;">${esc(resolvedPhone || "—")}</div>
           </div>
           <div>
             <div style="font-size:10.5px;opacity:0.7;">HOUSEHOLD</div>
@@ -1239,30 +1271,126 @@ export function renderBelieverProfileView(container, state, actions) {
           </div>
           <div>
             <div style="font-size:10.5px;opacity:0.7;">BAPTISM</div>
-            <div style="font-weight:700;">${esc(String(member.baptismStatus || "—").replace(/_/g, " "))}</div>
+            <div style="font-weight:700;">${esc(savedBaptismStatus.replace(/_/g, " "))}</div>
           </div>
         </div>
       </div>
 
-      <!-- Profile Photo & Details -->
+      <!-- Complete Registration Record Summary -->
       <div class="card">
+        <div class="card-header" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <h3>📋 Complete Member Profile Record</h3>
+          <button id="btn-jump-edit-profile" class="btn btn-primary btn-sm" type="button">
+            ${hasIncompleteProfile ? "Complete / Update Profile" : "Edit Profile"}
+          </button>
+        </div>
+        <div class="card-body stack-sm">
+          ${hasIncompleteProfile ? `
+            <div style="padding:10px 12px;border-radius:10px;background:#fffbeb;border:1px solid #fcd34d;color:#78350f;font-size:13px;">
+              <strong>Profile Incomplete:</strong> Some registration details are not filled in yet. Use the form below to update your photo, address, pincode, marital &amp; children details, parents, baptism, volunteer groups &amp; church commitments.
+            </div>
+          ` : ""}
+
+          <div style="font-weight:800;color:var(--navy-950);font-size:13.5px;margin-top:4px;">1. Personal &amp; Residential Information</div>
+          <div>
+            ${infoRow("Full Name", displayName)}
+            ${infoRow("Mobile Number", resolvedPhone)}
+            ${infoRow("Email Address", resolvedEmail)}
+            ${infoRow("Date of Birth", member.dateOfBirth)}
+            ${infoRow("Gender", member.gender)}
+            ${infoRow("Occupation", member.occupation)}
+            ${infoRow("Residential Address", formattedAddress)}
+            ${infoRow("Pincode", member.pincode)}
+          </div>
+
+          <div style="font-weight:800;color:var(--navy-950);font-size:13.5px;margin-top:8px;">2. Marital Status, Children &amp; Parents</div>
+          <div>
+            ${infoRow("Marital Status", maritalLabel)}
+            ${(maritalStatus === "MARRIED" || member.spouseName) ? infoRow("Spouse Name", member.spouseName) : ""}
+            ${(maritalStatus === "MARRIED" || member.weddingAnniversary) ? infoRow("Wedding Anniversary", member.weddingAnniversary) : ""}
+            ${(maritalStatus !== "SINGLE" || savedChildrenCount > 0) ? infoRow("Children Count", String(savedChildrenCount)) : ""}
+            ${savedChildren.length > 0 ? `
+              <div style="margin:8px 0;display:flex;flex-direction:column;gap:6px;">
+                ${savedChildren.map((ch, idx) => `
+                  <div style="padding:8px 10px;border-radius:10px;background:#f8fbff;border:1px solid var(--border);font-size:13px;">
+                    <strong>Child ${idx + 1}: ${esc(ch.name || "Unnamed")}</strong>
+                    <div class="muted" style="font-size:12px;">${esc([ch.gender, ch.dateOfBirth ? `DOB: ${ch.dateOfBirth}` : ""].filter(Boolean).join(" • ") || "Details pending")}</div>
+                  </div>
+                `).join("")}
+              </div>
+            ` : ""}
+            ${infoRow("Father's Name", member.fatherName)}
+            ${infoRow("Mother's Name", member.motherName)}
+            ${infoRow("Parents' Contact", member.parentsPhone)}
+          </div>
+
+          <div style="font-weight:800;color:var(--navy-950);font-size:13.5px;margin-top:8px;">3. Baptism &amp; Spiritual Record</div>
+          <div>
+            ${infoRow("Water Baptism Status", savedBaptismStatus.replace(/_/g, " "))}
+            ${member.baptismDate ? infoRow("Water Baptism Date", member.baptismDate) : ""}
+            ${member.baptismPlace ? infoRow("Baptism Church / Place", member.baptismPlace) : ""}
+            ${member.baptizedBy ? infoRow("Baptized By Pastor", member.baptizedBy) : ""}
+            ${infoRow("Holy Spirit Baptism", member.holySpiritBaptized ? "Yes — Received" : "Not specified")}
+          </div>
+
+          <div style="font-weight:800;color:var(--navy-950);font-size:13.5px;margin-top:8px;">4. Fellowship &amp; Volunteer Groups</div>
+          ${savedGroups.length > 0 ? `
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              ${savedGroups.map((g) => `<span class="badge badge-blue">${esc(g)}</span>`).join("")}
+            </div>
+          ` : `<div class="muted" style="font-size:13px;">No volunteer groups selected yet</div>`}
+          ${member.ministryGroup ? infoRow("Care Cell / Ministry Note", member.ministryGroup) : ""}
+
+          <div style="font-weight:800;color:var(--navy-950);font-size:13.5px;margin-top:8px;">5. Church Doctrine &amp; Stewardship Commitments</div>
+          <div class="stack-sm">
+            ${commitRow("Church Doctrine & Statement of Faith", Boolean(member.acceptedChurchDoctrine))}
+            ${commitRow("Worship Fellowship & Church Discipline", Boolean(member.acceptedChurchDiscipline))}
+            ${commitRow("Tithe & Freewill Offering Commitment", Boolean(member.committedToTitheOffering))}
+            ${commitRow("Monthly Family Subscription Support", Boolean(member.committedToMonthlyDues))}
+          </div>
+        </div>
+      </div>
+
+      <!-- Full Editable Profile Form (Works for Both Previous & New Users) -->
+      <div id="edit-full-profile-card" class="card">
         <div class="card-header">
-          <h3>👤 My Profile &amp; Photo</h3>
+          <h3>✏️ Update Full Profile &amp; Registration Details</h3>
         </div>
         <div class="card-body">
           <form id="believer-profile-form" class="stack-sm">
-            <label class="field">
-              <span>Update Profile Photo (from iPhone Photos)</span>
-              <input id="believer-photo-file" type="file" accept="image/*" />
-            </label>
+            <div style="display:flex;align-items:center;gap:12px;padding:10px;border:1px solid var(--border);border-radius:12px;background:#f8fbff;">
+              <div id="prof-photo-preview">${renderAvatar(displayName, photo)}</div>
+              <label class="field" style="flex:1;margin:0;">
+                <span>Update Profile Photo</span>
+                <input id="believer-photo-file" type="file" accept="image/*" />
+              </label>
+            </div>
+
+            <div style="font-weight:800;color:var(--navy-950);font-size:14px;border-bottom:1px solid var(--border);padding-bottom:6px;margin-top:4px;">
+              1. Personal &amp; Residential Information
+            </div>
             <label class="field">
               <span>Full Name *</span>
               <input name="fullName" required value="${esc(displayName)}" />
             </label>
             <div class="grid-2">
               <label class="field">
-                <span>Phone Number</span>
-                <input name="phoneNumber" type="tel" value="${esc(member.phoneNumber || profile.phoneNumber || "")}" />
+                <span>Mobile Number *</span>
+                <input name="phoneNumber" type="tel" required value="${esc(resolvedPhone)}" />
+              </label>
+              <label class="field">
+                <span>Email Address</span>
+                <input name="email" type="email" value="${esc(resolvedEmail)}" />
+              </label>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Gender</span>
+                <select name="gender">
+                  <option value="" ${!member.gender ? "selected" : ""}>Select Gender</option>
+                  <option value="Male" ${String(member.gender || "").toLowerCase() === "male" ? "selected" : ""}>Male</option>
+                  <option value="Female" ${String(member.gender || "").toLowerCase() === "female" ? "selected" : ""}>Female</option>
+                </select>
               </label>
               <label class="field">
                 <span>Date of Birth (DD/MM/YYYY)</span>
@@ -1270,10 +1398,138 @@ export function renderBelieverProfileView(container, state, actions) {
               </label>
             </div>
             <label class="field">
-              <span>Home Address</span>
-              <input name="address" value="${esc(member.address || "")}" placeholder="Street, area, and city" />
+              <span>Occupation / Profession</span>
+              <input name="occupation" value="${esc(member.occupation || "")}" placeholder="Enter your occupation or field of work" />
             </label>
-            <button class="btn btn-primary btn-full" type="submit">Save Profile Changes</button>
+            <label class="field">
+              <span>Full Residential Address</span>
+              <textarea name="address" rows="2" placeholder="Door no., street, locality, city, state">${esc(member.address || "")}</textarea>
+            </label>
+            <label class="field">
+              <span>Pincode (6 Digits)</span>
+              <input name="pincode" inputmode="numeric" maxlength="6" value="${esc(member.pincode || "")}" placeholder="6-digit postal pincode" />
+            </label>
+
+            <div style="font-weight:800;color:var(--navy-950);font-size:14px;border-bottom:1px solid var(--border);padding-bottom:6px;margin-top:8px;">
+              2. Marital Status &amp; Children
+            </div>
+            <label class="field">
+              <span>Marital Status</span>
+              <select id="prof-marital-status" name="maritalStatus">
+                <option value="SINGLE" ${maritalStatus === "SINGLE" ? "selected" : ""}>Single (Not Married)</option>
+                <option value="MARRIED" ${maritalStatus === "MARRIED" ? "selected" : ""}>Married (Yes)</option>
+                <option value="WIDOWED" ${maritalStatus === "WIDOWED" ? "selected" : ""}>Widowed</option>
+              </select>
+            </label>
+            <div id="prof-spouse-section" class="stack-sm" style="display:${maritalStatus === "MARRIED" ? "flex" : "none"};">
+              <div class="grid-2">
+                <label class="field">
+                  <span>Spouse Full Name *</span>
+                  <input id="prof-spouse-name" name="spouseName" value="${esc(member.spouseName || "")}" placeholder="Enter spouse's full name" ${maritalStatus === "MARRIED" ? "required" : ""} />
+                </label>
+                <label class="field">
+                  <span>Wedding Anniversary (Optional)</span>
+                  <input name="weddingAnniversary" value="${esc(member.weddingAnniversary || "")}" placeholder="DD/MM/YYYY" />
+                </label>
+              </div>
+            </div>
+            <div id="prof-children-wrapper" class="stack-sm" style="display:${maritalStatus === "MARRIED" || maritalStatus === "WIDOWED" ? "flex" : "none"};">
+              <label class="field">
+                <span>How many children do you have?</span>
+                <select id="prof-children-count" name="childrenCount">
+                  ${[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => `<option value="${n}" ${savedChildrenCount === n ? "selected" : ""}>${n}</option>`).join("")}
+                </select>
+              </label>
+              <div id="prof-children-rows" class="stack-sm"></div>
+            </div>
+
+            <div style="font-weight:800;color:var(--navy-950);font-size:14px;border-bottom:1px solid var(--border);padding-bottom:6px;margin-top:8px;">
+              3. Parents' Details
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span>Father's Full Name</span>
+                <input name="fatherName" value="${esc(member.fatherName || "")}" placeholder="Father's full name" />
+              </label>
+              <label class="field">
+                <span>Mother's Full Name</span>
+                <input name="motherName" value="${esc(member.motherName || "")}" placeholder="Mother's full name" />
+              </label>
+            </div>
+            <label class="field">
+              <span>Parents' Contact Number (Optional)</span>
+              <input name="parentsPhone" type="tel" value="${esc(member.parentsPhone || "")}" placeholder="Parents' mobile number" />
+            </label>
+
+            <div style="font-weight:800;color:var(--navy-950);font-size:14px;border-bottom:1px solid var(--border);padding-bottom:6px;margin-top:8px;">
+              4. Baptism Details
+            </div>
+            <label class="field">
+              <span>Water Baptism Status</span>
+              <select id="prof-baptism-status" name="baptismStatus">
+                <option value="BAPTIZED" ${savedBaptismStatus === "BAPTIZED" ? "selected" : ""}>Water Baptized</option>
+                <option value="NOT_BAPTIZED" ${savedBaptismStatus === "NOT_BAPTIZED" ? "selected" : ""}>Not Yet Baptized</option>
+                <option value="PENDING" ${savedBaptismStatus === "PENDING" ? "selected" : ""}>Requested Baptism</option>
+              </select>
+            </label>
+            <div id="prof-baptism-details" class="stack-sm" style="display:${savedBaptismStatus === "BAPTIZED" ? "flex" : "none"};">
+              <div class="grid-2">
+                <label class="field">
+                  <span>Water Baptism Date</span>
+                  <input name="baptismDate" value="${esc(member.baptismDate || "")}" placeholder="DD/MM/YYYY" />
+                </label>
+                <label class="field">
+                  <span>Baptized By Pastor</span>
+                  <input name="baptizedBy" value="${esc(member.baptizedBy || "")}" placeholder="Pastor's name" />
+                </label>
+              </div>
+              <label class="field">
+                <span>Baptism Church / Place</span>
+                <input name="baptismPlace" value="${esc(member.baptismPlace || "")}" placeholder="Church or location" />
+              </label>
+            </div>
+            <label class="checkbox-row">
+              <input name="holySpiritBaptized" type="checkbox" ${member.holySpiritBaptized ? "checked" : ""} />
+              <span>Baptized in the Holy Spirit</span>
+            </label>
+
+            <div style="font-weight:800;color:var(--navy-950);font-size:14px;border-bottom:1px solid var(--border);padding-bottom:6px;margin-top:8px;">
+              5. Fellowship &amp; Volunteer Groups
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;">
+              ${VOLUNTEER_GROUPS.map((grp) => `
+                <label class="checkbox-row" style="padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:#fff;">
+                  <input name="volunteeredGroups" type="checkbox" value="${esc(grp)}" ${savedGroups.includes(grp) ? "checked" : ""} />
+                  <span style="font-size:13px;">${esc(grp)}</span>
+                </label>
+              `).join("")}
+            </div>
+            <label class="field">
+              <span>Other Fellowship / Care Cell Area (Optional)</span>
+              <input name="ministryGroup" value="${esc(member.ministryGroup || "")}" placeholder="Enter area care cell or ministry note" />
+            </label>
+
+            <div style="font-weight:800;color:var(--navy-950);font-size:14px;border-bottom:1px solid var(--border);padding-bottom:6px;margin-top:8px;">
+              6. Church Doctrine &amp; Stewardship Commitments
+            </div>
+            <label class="checkbox-row" style="padding:10px;border:1px solid var(--border);border-radius:10px;background:#f8fbff;align-items:flex-start;">
+              <input name="acceptedChurchDoctrine" type="checkbox" ${member.acceptedChurchDoctrine ? "checked" : ""} />
+              <span style="font-size:13px;"><strong>Church Doctrine Acceptance</strong> — I accept the GRACE AG / Assemblies of God Church Doctrine and Statement of Fundamental Truths.</span>
+            </label>
+            <label class="checkbox-row" style="padding:10px;border:1px solid var(--border);border-radius:10px;background:#f8fbff;align-items:flex-start;">
+              <input name="acceptedChurchDiscipline" type="checkbox" ${member.acceptedChurchDiscipline ? "checked" : ""} />
+              <span style="font-size:13px;"><strong>Worship Fellowship &amp; Discipline</strong> — I commit to regular worship fellowship and pastoral accountability.</span>
+            </label>
+            <label class="checkbox-row" style="padding:10px;border:1px solid var(--border);border-radius:10px;background:#f8fbff;align-items:flex-start;">
+              <input name="committedToTitheOffering" type="checkbox" ${member.committedToTitheOffering ? "checked" : ""} />
+              <span style="font-size:13px;"><strong>Tithe &amp; Offering Commitment</strong> — I commit to faithfully honoring the Lord through Tithes (10%) and Freewill Offerings.</span>
+            </label>
+            <label class="checkbox-row" style="padding:10px;border:1px solid var(--border);border-radius:10px;background:#f8fbff;align-items:flex-start;">
+              <input name="committedToMonthlyDues" type="checkbox" ${member.committedToMonthlyDues ? "checked" : ""} />
+              <span style="font-size:13px;"><strong>Monthly Family Subscription Support</strong> — I agree to support the church through Monthly Family Subscription dues.</span>
+            </label>
+
+            <button class="btn btn-primary btn-lg btn-full" type="submit" style="margin-top:8px;">Save All Profile Changes</button>
           </form>
         </div>
       </div>
@@ -1321,19 +1577,101 @@ export function renderBelieverProfileView(container, state, actions) {
     </div>
   `;
 
+  container.querySelector("#btn-jump-edit-profile")?.addEventListener("click", () => {
+    container.querySelector("#edit-full-profile-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
   container.querySelector("#btn-profile-lang")?.addEventListener("click", () => actions.toggleLanguage());
   container.querySelector("#btn-profile-signout")?.addEventListener("click", () => actions.signOutNow());
 
   let pendingPhotoDataUri = null;
+  const profPhotoPreview = container.querySelector("#prof-photo-preview");
   container.querySelector("#believer-photo-file")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       showToast("Compressing photo...", "info");
       pendingPhotoDataUri = await compressImageFileToDataUri(file, 512, 180000);
-      showToast("Photo ready! Tap Save Profile Changes.", "success");
+      if (profPhotoPreview) {
+        profPhotoPreview.innerHTML = renderAvatar(displayName, pendingPhotoDataUri);
+      }
+      showToast("Photo ready! Tap Save All Profile Changes.", "success");
     } catch {
       showToast("Could not process selected photo.", "error");
+    }
+  });
+
+  const maritalSelect = container.querySelector("#prof-marital-status");
+  const spouseSection = container.querySelector("#prof-spouse-section");
+  const spouseInput = container.querySelector("#prof-spouse-name");
+  const childrenWrapper = container.querySelector("#prof-children-wrapper");
+  const childrenCountSelect = container.querySelector("#prof-children-count");
+  const childrenRowsEl = container.querySelector("#prof-children-rows");
+
+  let seededChildren = savedChildren.map((ch) => ({
+    name: ch.name || "",
+    gender: ch.gender || "Male",
+    dob: ch.dateOfBirth || ""
+  }));
+
+  const renderProfileChildRows = () => {
+    const count = Number(childrenCountSelect?.value || 0);
+    if (!childrenRowsEl) return;
+    const currentDom = Array.from(childrenRowsEl.querySelectorAll("[data-prof-child-idx]")).map((card) => ({
+      name: card.querySelector("[data-child-name]")?.value || "",
+      gender: card.querySelector("[data-child-gender]")?.value || "Male",
+      dob: card.querySelector("[data-child-dob]")?.value || ""
+    }));
+    const source = currentDom.length > 0 ? currentDom : seededChildren;
+    seededChildren = source;
+    childrenRowsEl.innerHTML = Array.from({ length: count }, (_, idx) => {
+      const existing = source[idx] || { name: "", gender: "Male", dob: "" };
+      return `
+        <div data-prof-child-idx="${idx}" style="padding:12px;border:1px solid var(--border);border-radius:12px;background:#f8fbff;" class="stack-sm">
+          <div style="font-weight:700;font-size:13px;color:var(--navy-950);">Child ${idx + 1} Details</div>
+          <label class="field">
+            <span>Child ${idx + 1} Full Name *</span>
+            <input data-child-name name="child_${idx}_name" required value="${esc(existing.name)}" placeholder="Enter child's full name" />
+          </label>
+          <div class="grid-2">
+            <label class="field">
+              <span>Gender *</span>
+              <select data-child-gender name="child_${idx}_gender" required>
+                <option value="Male" ${existing.gender === "Male" ? "selected" : ""}>Male</option>
+                <option value="Female" ${existing.gender === "Female" ? "selected" : ""}>Female</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Date of Birth (DD/MM/YYYY)</span>
+              <input data-child-dob name="child_${idx}_dob" value="${esc(existing.dob)}" placeholder="DD/MM/YYYY" />
+            </label>
+          </div>
+        </div>
+      `;
+    }).join("");
+  };
+
+  const syncProfileMaritalVisibility = () => {
+    const val = maritalSelect?.value || "SINGLE";
+    const isMarried = val === "MARRIED";
+    const canHaveChildren = val === "MARRIED" || val === "WIDOWED";
+    if (spouseSection) spouseSection.style.display = isMarried ? "flex" : "none";
+    if (spouseInput) spouseInput.required = isMarried;
+    if (childrenWrapper) childrenWrapper.style.display = canHaveChildren ? "flex" : "none";
+    if (!canHaveChildren && childrenCountSelect) {
+      childrenCountSelect.value = "0";
+    }
+    renderProfileChildRows();
+  };
+
+  maritalSelect?.addEventListener("change", syncProfileMaritalVisibility);
+  childrenCountSelect?.addEventListener("change", renderProfileChildRows);
+  renderProfileChildRows();
+
+  const baptismSelect = container.querySelector("#prof-baptism-status");
+  const baptismDetailsEl = container.querySelector("#prof-baptism-details");
+  baptismSelect?.addEventListener("change", () => {
+    if (baptismDetailsEl) {
+      baptismDetailsEl.style.display = baptismSelect.value === "BAPTIZED" ? "flex" : "none";
     }
   });
 
@@ -1342,11 +1680,46 @@ export function renderBelieverProfileView(container, state, actions) {
     const btn = e.target.querySelector("button[type='submit']");
     if (btn) btn.disabled = true;
     const fd = new FormData(e.target);
+    const chosenMarital = String(fd.get("maritalStatus") || "SINGLE");
+    const chosenChildrenCount = chosenMarital === "SINGLE" ? 0 : Number(fd.get("childrenCount") || 0);
+    const chosenChildren = [];
+    for (let i = 0; i < chosenChildrenCount; i++) {
+      chosenChildren.push({
+        id: `child_${i + 1}`,
+        name: String(fd.get(`child_${i}_name`) || "").trim(),
+        gender: String(fd.get(`child_${i}_gender`) || "Male").trim(),
+        dateOfBirth: String(fd.get(`child_${i}_dob`) || "").trim()
+      });
+    }
+    const chosenGroups = fd.getAll("volunteeredGroups").map((v) => String(v).trim()).filter(Boolean);
     await actions.updateBelieverProfile({
       fullName: String(fd.get("fullName") || ""),
       phoneNumber: String(fd.get("phoneNumber") || ""),
+      email: String(fd.get("email") || ""),
+      gender: String(fd.get("gender") || ""),
       dateOfBirth: String(fd.get("dateOfBirth") || ""),
+      occupation: String(fd.get("occupation") || ""),
       address: String(fd.get("address") || ""),
+      pincode: String(fd.get("pincode") || ""),
+      maritalStatus: chosenMarital,
+      spouseName: chosenMarital === "MARRIED" ? String(fd.get("spouseName") || "") : "",
+      weddingAnniversary: chosenMarital === "MARRIED" ? String(fd.get("weddingAnniversary") || "") : "",
+      childrenCount: chosenChildrenCount,
+      children: chosenChildren,
+      fatherName: String(fd.get("fatherName") || ""),
+      motherName: String(fd.get("motherName") || ""),
+      parentsPhone: String(fd.get("parentsPhone") || ""),
+      baptismStatus: String(fd.get("baptismStatus") || "NOT_BAPTIZED"),
+      baptismDate: String(fd.get("baptismDate") || ""),
+      baptismPlace: String(fd.get("baptismPlace") || ""),
+      baptizedBy: String(fd.get("baptizedBy") || ""),
+      holySpiritBaptized: fd.get("holySpiritBaptized") === "on",
+      volunteeredGroups: chosenGroups,
+      ministryGroup: String(fd.get("ministryGroup") || ""),
+      acceptedChurchDoctrine: fd.get("acceptedChurchDoctrine") === "on",
+      acceptedChurchDiscipline: fd.get("acceptedChurchDiscipline") === "on",
+      committedToTitheOffering: fd.get("committedToTitheOffering") === "on",
+      committedToMonthlyDues: fd.get("committedToMonthlyDues") === "on",
       profilePhotoUrl: pendingPhotoDataUri
     });
     pendingPhotoDataUri = null;

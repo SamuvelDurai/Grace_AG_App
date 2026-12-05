@@ -328,6 +328,8 @@ class MemberRepository(private val db: FirebaseFirestore) {
         "dateOfBirth" to child.dateOfBirth.trim()
       )
     }
+    val cleanChildrenCount = normalizedMember.childrenCount.coerceIn(0, 10)
+    val trimmedChildren = serializedChildren.take(cleanChildrenCount)
     val cleanVolunteeredGroups = normalizedMember.volunteeredGroups
       .map { it.trim() }
       .filter { it.isNotBlank() }
@@ -338,39 +340,39 @@ class MemberRepository(private val db: FirebaseFirestore) {
       "uid" to targetUid,
       "churchId" to normalizedMember.churchId.ifBlank { "church_main" },
       "membershipId" to normalizedMember.membershipId,
-      "phoneNumber" to normalizedMember.phoneNumber,
-      "fullName" to normalizedMember.fullName,
-      "email" to normalizedMember.email,
-      "dateOfBirth" to normalizedMember.dateOfBirth,
-      "gender" to normalizedMember.gender,
+      "phoneNumber" to normalizedMember.phoneNumber.trim(),
+      "fullName" to normalizedMember.fullName.trim(),
+      "email" to normalizedMember.email.trim(),
+      "dateOfBirth" to normalizedMember.dateOfBirth.trim(),
+      "gender" to normalizedMember.gender.trim(),
       "occupation" to normalizedMember.occupation.trim(),
-      "address" to normalizedMember.address,
+      "address" to normalizedMember.address.trim(),
       "pincode" to normalizedMember.pincode.trim(),
       "maritalStatus" to normalizedMember.maritalStatus.ifBlank { "SINGLE" },
       "weddingAnniversary" to normalizedMember.weddingAnniversary.trim(),
-      "fatherName" to normalizedMember.fatherName,
-      "motherName" to normalizedMember.motherName,
+      "fatherName" to normalizedMember.fatherName.trim(),
+      "motherName" to normalizedMember.motherName.trim(),
       "parentsPhone" to normalizedMember.parentsPhone.trim(),
-      "spouseName" to normalizedMember.spouseName,
-      "childrenCount" to normalizedMember.childrenCount.coerceAtLeast(serializedChildren.size),
-      "children" to serializedChildren,
+      "spouseName" to normalizedMember.spouseName.trim(),
+      "childrenCount" to trimmedChildren.size,
+      "children" to trimmedChildren,
       "familyId" to resolvedFamilyId,
       "familyName" to resolvedFamilyName,
       "familyRole" to normalizedMember.familyRole.ifBlank { "FAMILY_HEAD" },
       "familyMembers" to serializedFamilyMembers,
       "churchJoiningDate" to normalizedMember.churchJoiningDate,
       "membershipStatus" to normalizedMember.membershipStatus,
-      "baptismStatus" to normalizedMember.baptismStatus,
-      "baptismDate" to normalizedMember.baptismDate,
-      "baptismPlace" to normalizedMember.baptismPlace,
-      "baptizedBy" to normalizedMember.baptizedBy,
+      "baptismStatus" to normalizedMember.baptismStatus.ifBlank { "NOT_BAPTIZED" },
+      "baptismDate" to normalizedMember.baptismDate.trim(),
+      "baptismPlace" to normalizedMember.baptismPlace.trim(),
+      "baptizedBy" to normalizedMember.baptizedBy.trim(),
       "holySpiritBaptized" to normalizedMember.holySpiritBaptized,
       "acceptedChurchDoctrine" to normalizedMember.acceptedChurchDoctrine,
       "acceptedChurchDiscipline" to normalizedMember.acceptedChurchDiscipline,
       "committedToTitheOffering" to normalizedMember.committedToTitheOffering,
       "committedToMonthlyDues" to normalizedMember.committedToMonthlyDues,
       "volunteeredGroups" to cleanVolunteeredGroups,
-      "ministryGroup" to normalizedMember.ministryGroup.ifBlank { cleanVolunteeredGroups.joinToString(", ") },
+      "ministryGroup" to normalizedMember.ministryGroup.trim().ifBlank { cleanVolunteeredGroups.joinToString(", ") },
       "verificationToken" to normalizedMember.verificationToken.ifBlank {
         ChurchIdGenerator.verificationTokenFor(normalizedMember.membershipId)
       },
@@ -389,10 +391,30 @@ class MemberRepository(private val db: FirebaseFirestore) {
       throw e
     }
 
+    // Also mirror updates to any legacy duplicate believers docs for the same uid so stale copies never override edits
+    if (targetUid.isNotBlank()) {
+      runCatching {
+        val dupDocs = db.collection("believers")
+          .whereEqualTo("uid", targetUid)
+          .limit(5)
+          .get()
+          .await()
+          .documents
+        dupDocs.forEach { dup ->
+          if (dup.id != docId) {
+            val dupPayload = HashMap(payload)
+            dupPayload["memberId"] = dup.id
+            dup.reference.set(dupPayload, SetOptions.merge()).await()
+          }
+        }
+      }
+    }
+
     // Sync profile photo & basic details to /users/{uid} so Pastor & Super Admin see it across devices
     if (targetUid.isNotBlank()) {
       val userRef = db.collection("users").document(targetUid)
       val userUpdates = hashMapOf<String, Any?>(
+        "profileCompleted" to true,
         "updatedAt" to FieldValue.serverTimestamp()
       )
       if (effectivePhoto.isNotBlank()) {
@@ -404,14 +426,15 @@ class MemberRepository(private val db: FirebaseFirestore) {
       if (normalizedMember.phoneNumber.isNotBlank()) {
         userUpdates["phoneNumber"] = normalizedMember.phoneNumber.trim()
       }
-      if (userUpdates.size > 1) {
-        try {
-          userRef.update(userUpdates).await()
-        } catch (e: CancellationException) {
-          throw e
-        } catch (e: Exception) {
-          handleFirestoreError(e, OperationType.UPDATE, userRef.path)
-        }
+      if (normalizedMember.email.isNotBlank()) {
+        userUpdates["email"] = normalizedMember.email.trim()
+      }
+      try {
+        userRef.update(userUpdates).await()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.UPDATE, userRef.path)
       }
     }
 

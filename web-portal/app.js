@@ -40,6 +40,7 @@ import {
   normalizeAttachmentImageUrl,
   normalizeLogoUrl,
   randomId,
+  resolvePhotoUrl,
   showToast
 } from "./utils.js";
 import { todayDateKey } from "./verses-catalog.js";
@@ -358,8 +359,15 @@ function subscribeBelieverData() {
     }
   }, "churchConfig");
 
-  watch(doc(db, "believers", `mem_${uid}`), (snap) => {
-    state.believerMember = snap.exists() ? { memberId: snap.id, ...snap.data() } : null;
+  watch(query(collection(db, "believers"), where("uid", "==", uid), limit(5)), (snap) => {
+    const docs = snap.docs.map((d) => ({ memberId: d.id, ...d.data() }));
+    if (docs.length === 0) {
+      state.believerMember = null;
+    } else {
+      const primary = docs.find((d) => d.memberId === `mem_${uid}`) || docs[0];
+      const mergedPhoto = resolvePhotoUrl(primary.profilePhotoUrl, ...docs.map((d) => d.profilePhotoUrl));
+      state.believerMember = { ...primary, profilePhotoUrl: mergedPhoto };
+    }
   }, "selfBeliever");
 
   if (state.currentUserProfile?.accountStatus !== "APPROVED") {
@@ -1108,53 +1116,190 @@ const actions = {
     }
   },
 
-  async updateBelieverProfile({ fullName, phoneNumber, dateOfBirth, address, profilePhotoUrl }) {
+  async updateBelieverProfile({
+    fullName,
+    phoneNumber,
+    email = "",
+    gender = "",
+    dateOfBirth = "",
+    occupation = "",
+    address = "",
+    pincode = "",
+    maritalStatus = "SINGLE",
+    spouseName = "",
+    weddingAnniversary = "",
+    childrenCount = 0,
+    children = [],
+    fatherName = "",
+    motherName = "",
+    parentsPhone = "",
+    baptismStatus = "NOT_BAPTIZED",
+    baptismDate = "",
+    baptismPlace = "",
+    baptizedBy = "",
+    holySpiritBaptized = false,
+    volunteeredGroups = [],
+    ministryGroup = "",
+    acceptedChurchDoctrine = false,
+    acceptedChurchDiscipline = false,
+    committedToTitheOffering = false,
+    committedToMonthlyDues = false,
+    profilePhotoUrl = null
+  }) {
     try {
       const uid = auth.currentUser?.uid;
       if (!uid) throw new Error("Please sign in first.");
       const cleanName = String(fullName || "").trim();
+      const cleanPhone = String(phoneNumber || "").trim();
+      const cleanEmail = String(email || "").trim();
+      const cleanPincode = String(pincode || "").replace(/\D/g, "").slice(0, 6);
       if (!cleanName) throw new Error("Name cannot be empty.");
+      if (cleanPincode && cleanPincode.length !== 6) {
+        throw new Error("Please enter a valid 6-digit pincode.");
+      }
+
+      const cleanMarital = String(maritalStatus || "SINGLE").toUpperCase();
+      const cleanSpouse = cleanMarital === "MARRIED" ? String(spouseName || "").trim() : "";
+      if (cleanMarital === "MARRIED" && !cleanSpouse) {
+        throw new Error("Please enter your spouse's full name.");
+      }
+      const cleanAnniversary = cleanMarital === "MARRIED" ? String(weddingAnniversary || "").trim() : "";
+      const safeChildrenCount = cleanMarital === "SINGLE" ? 0 : Math.min(10, Math.max(0, Number(childrenCount || 0)));
+      const cleanChildren = cleanMarital === "SINGLE"
+        ? []
+        : (Array.isArray(children) ? children : [])
+            .slice(0, safeChildrenCount)
+            .map((c, idx) => ({
+              id: String(c?.id || `child_${idx + 1}`),
+              name: String(c?.name || "").trim(),
+              gender: String(c?.gender || "").trim(),
+              dateOfBirth: String(c?.dateOfBirth || "").trim()
+            }));
+      if (cleanChildren.some((c) => !c.name)) {
+        throw new Error("Please enter the full name for each child listed.");
+      }
+
+      const cleanGroups = (Array.isArray(volunteeredGroups) ? volunteeredGroups : [])
+        .map((g) => String(g || "").trim())
+        .filter(Boolean);
+      const cleanMinistry = String(ministryGroup || "").trim() || cleanGroups.join(", ");
+      const cleanBaptismStatus = String(baptismStatus || "NOT_BAPTIZED");
+      const churchId = state.churchId || DEFAULT_CHURCH_ID;
+      const existingMember = state.believerMember || {};
+      const docId = existingMember.memberId || `mem_${uid}`;
+      const membershipId = existingMember.membershipId || state.currentUserProfile?.membershipId || "";
+      const resolvedPhoto = (profilePhotoUrl && profilePhotoUrl.length <= 195000)
+        ? profilePhotoUrl
+        : (existingMember.profilePhotoUrl || state.currentUserProfile?.photoUrl || "");
+
       const userPatch = {
         displayName: cleanName,
-        phoneNumber: String(phoneNumber || "").trim(),
+        phoneNumber: cleanPhone,
+        profileCompleted: true,
         updatedAt: serverTimestamp()
       };
+      if (cleanEmail) userPatch.email = cleanEmail;
       if (profilePhotoUrl && profilePhotoUrl.length <= 195000) {
         userPatch.photoUrl = profilePhotoUrl;
       }
       await updateDoc(doc(db, "users", uid), userPatch);
 
       const believerPatch = {
-        memberId: `mem_${uid}`,
+        memberId: docId,
         uid,
-        churchId: state.churchId || DEFAULT_CHURCH_ID,
+        churchId,
+        membershipId,
         fullName: cleanName,
-        phoneNumber: String(phoneNumber || "").trim(),
+        phoneNumber: cleanPhone,
+        email: cleanEmail,
+        gender: String(gender || "").trim(),
         dateOfBirth: String(dateOfBirth || "").trim(),
+        occupation: String(occupation || "").trim(),
         address: String(address || "").trim(),
+        pincode: cleanPincode,
+        maritalStatus: cleanMarital,
+        spouseName: cleanSpouse,
+        weddingAnniversary: cleanAnniversary,
+        childrenCount: cleanChildren.length,
+        children: cleanChildren,
+        fatherName: String(fatherName || "").trim(),
+        motherName: String(motherName || "").trim(),
+        parentsPhone: String(parentsPhone || "").trim(),
+        baptismStatus: cleanBaptismStatus,
+        baptismDate: cleanBaptismStatus === "BAPTIZED" ? String(baptismDate || "").trim() : "",
+        baptismPlace: cleanBaptismStatus === "BAPTIZED" ? String(baptismPlace || "").trim() : "",
+        baptizedBy: cleanBaptismStatus === "BAPTIZED" ? String(baptizedBy || "").trim() : "",
+        holySpiritBaptized: Boolean(holySpiritBaptized),
+        volunteeredGroups: cleanGroups,
+        ministryGroup: cleanMinistry,
+        acceptedChurchDoctrine: Boolean(acceptedChurchDoctrine),
+        acceptedChurchDiscipline: Boolean(acceptedChurchDiscipline),
+        committedToTitheOffering: Boolean(committedToTitheOffering),
+        committedToMonthlyDues: Boolean(committedToMonthlyDues),
         updatedAt: serverTimestamp()
       };
-      if (profilePhotoUrl && profilePhotoUrl.length <= 195000) {
-        believerPatch.profilePhotoUrl = profilePhotoUrl;
+      if (resolvedPhoto && resolvedPhoto.length <= 195000) {
+        believerPatch.profilePhotoUrl = resolvedPhoto;
       }
-      await setDoc(doc(db, "believers", `mem_${uid}`), believerPatch, { merge: true });
+      await setDoc(doc(db, "believers", docId), believerPatch, { merge: true });
+      if (docId !== `mem_${uid}`) {
+        await setDoc(doc(db, "believers", `mem_${uid}`), { ...believerPatch, memberId: `mem_${uid}` }, { merge: true }).catch(() => {});
+      }
 
+      // Sync memberLookup keys
+      const lookupPayload = {
+        uid,
+        memberId: docId,
+        membershipId,
+        churchId,
+        fullName: cleanName,
+        phoneNumber: cleanPhone,
+        baptismStatus: cleanBaptismStatus,
+        gender: String(gender || "").trim(),
+        dateOfBirth: String(dateOfBirth || "").trim(),
+        profilePhotoUrl: resolvedPhoto && resolvedPhoto.length <= 195000 ? resolvedPhoto : "",
+        updatedAt: serverTimestamp()
+      };
+      const cleanIdKey = String(membershipId || "").trim().toUpperCase();
+      if (cleanIdKey && cleanIdKey !== "PENDING ID") {
+        await setDoc(doc(db, "memberLookup", `id_${cleanIdKey}`), lookupPayload, { merge: true }).catch(() => {});
+      }
+      const phoneDigits = cleanPhone.replace(/\D/g, "");
+      if (phoneDigits.length >= 10) {
+        await setDoc(doc(db, "memberLookup", `phone_${phoneDigits.slice(-10)}`), lookupPayload, { merge: true }).catch(() => {});
+      }
+
+      // Sync Birthday & Wedding Anniversary celebrations
       const parsedDob = parseFlexibleMonthDay(dateOfBirth);
       if (parsedDob) {
         await setDoc(doc(db, "churchCelebrations", `bday_${uid}`), {
           celebrationId: `bday_${uid}`,
-          churchId: state.churchId || DEFAULT_CHURCH_ID,
+          churchId,
           memberUid: uid,
           memberName: cleanName,
-          profilePhotoUrl: profilePhotoUrl || state.believerMember?.profilePhotoUrl || state.currentUserProfile?.photoUrl || "",
+          profilePhotoUrl: resolvedPhoto,
           type: "BIRTHDAY",
           monthDay: parsedDob.monthDay,
           displayDate: parsedDob.displayDate,
           updatedAt: serverTimestamp()
-        }, { merge: true });
+        }, { merge: true }).catch(() => {});
+      }
+      const parsedAnniv = cleanMarital === "MARRIED" ? parseFlexibleMonthDay(cleanAnniversary) : null;
+      if (parsedAnniv) {
+        await setDoc(doc(db, "churchCelebrations", `anniv_${uid}`), {
+          celebrationId: `anniv_${uid}`,
+          churchId,
+          memberUid: uid,
+          memberName: cleanSpouse ? `${cleanName} & ${cleanSpouse}` : cleanName,
+          profilePhotoUrl: resolvedPhoto,
+          type: "WEDDING_ANNIVERSARY",
+          monthDay: parsedAnniv.monthDay,
+          displayDate: parsedAnniv.displayDate,
+          updatedAt: serverTimestamp()
+        }, { merge: true }).catch(() => {});
       }
 
-      showToast("Profile updated successfully!", "success");
+      showToast("Full profile updated successfully!", "success");
       return true;
     } catch (err) {
       showToast(friendlyErrorMessage(err, "Could not update profile."), "error");
