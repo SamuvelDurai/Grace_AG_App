@@ -84,6 +84,32 @@ class CelebrationRepository(private val db: FirebaseFirestore) {
     )
   }
 
+  suspend fun syncAnniversaryFromBeliever(member: BelieverMember): Result<Unit> = runCatching {
+    if (!member.maritalStatus.equals("MARRIED", ignoreCase = true)) return@runCatching
+    val uid = member.uid.trim()
+    val name = member.fullName.trim()
+    if (uid.isBlank() || name.isBlank() || member.weddingAnniversary.isBlank()) return@runCatching
+    val parsed = ChurchCelebration.parseFlexibleDate(member.weddingAnniversary) ?: return@runCatching
+    val (monthDay, displayDate) = parsed
+    val churchId = member.churchId.ifBlank { "church_main" }
+    val coupleLabel = if (member.spouseName.isNotBlank()) {
+      "$name & ${member.spouseName.trim()}"
+    } else {
+      name
+    }
+
+    upsertCelebrationInternal(
+      celebrationId = "anniv_$uid",
+      churchId = churchId,
+      memberUid = uid,
+      memberName = coupleLabel,
+      profilePhotoUrl = member.profilePhotoUrl,
+      type = CelebrationType.WEDDING_ANNIVERSARY,
+      monthDay = monthDay,
+      displayDate = displayDate
+    )
+  }
+
   suspend fun saveCelebration(
     memberName: String,
     rawDate: String,

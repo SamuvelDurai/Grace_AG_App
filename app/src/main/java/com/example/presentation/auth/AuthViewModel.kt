@@ -417,6 +417,19 @@ class AuthViewModel(
     joinTargetFamilyId: String = "",
     joinTargetFamilyName: String = "",
     joinRelationshipRole: String = "Family Member",
+    pincode: String = "",
+    occupation: String = "",
+    maritalStatus: String = "SINGLE",
+    weddingAnniversary: String = "",
+    childrenCount: Int = 0,
+    children: List<com.example.core.model.ChildEntry> = emptyList(),
+    parentsPhone: String = "",
+    holySpiritBaptized: Boolean = false,
+    acceptedChurchDoctrine: Boolean = false,
+    acceptedChurchDiscipline: Boolean = false,
+    committedToTitheOffering: Boolean = false,
+    committedToMonthlyDues: Boolean = false,
+    volunteeredGroups: List<String> = emptyList(),
     onComplete: () -> Unit
   ) {
     val firebaseUser = authRepository.currentUser ?: return
@@ -430,6 +443,28 @@ class AuthViewModel(
       current?.email?.ifBlank { null } ?: (firebaseUser.email ?: "")
     }
     val churchId = current?.churchId?.ifBlank { null } ?: "church_main"
+    val cleanMaritalStatus = maritalStatus.ifBlank { "SINGLE" }
+    val cleanSpouse = if (cleanMaritalStatus == "MARRIED") spouseName.trim() else ""
+    val cleanAnniversary = if (cleanMaritalStatus == "MARRIED") weddingAnniversary.trim() else ""
+    val cleanChildren = if (cleanMaritalStatus == "MARRIED" || cleanMaritalStatus == "WIDOWED") {
+      children.filter { it.name.isNotBlank() }.mapIndexed { idx, child ->
+        child.copy(
+          id = child.id.ifBlank { "child_${idx + 1}" },
+          name = child.name.trim(),
+          gender = child.gender.trim(),
+          dateOfBirth = child.dateOfBirth.trim()
+        )
+      }
+    } else {
+      emptyList()
+    }
+    val effectiveChildrenCount = if (cleanChildren.isNotEmpty()) {
+      maxOf(childrenCount, cleanChildren.size)
+    } else {
+      0
+    }
+    val cleanGroups = volunteeredGroups.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+    val resolvedMinistryGroup = ministryGroup.trim().ifBlank { cleanGroups.joinToString(", ") }
 
     val effectiveMode = when {
       familySetupMode == "JOIN_EXISTING" && joinTargetFamilyId.isNotBlank() -> "JOIN_EXISTING"
@@ -452,7 +487,46 @@ class AuthViewModel(
       "CREATE_HEAD" -> "FAMILY_HEAD"
       else -> "INDIVIDUAL"
     }
-    val effectiveDependents = if (effectiveMode == "CREATE_HEAD") familyMembers else emptyList()
+
+    val effectiveDependents = if (effectiveMode == "CREATE_HEAD") {
+      val merged = familyMembers.toMutableList()
+      if (cleanSpouse.isNotBlank() && merged.none { it.name.equals(cleanSpouse, ignoreCase = true) }) {
+        merged.add(
+          com.example.core.model.FamilyMemberEntry(
+            id = "spouse_${firebaseUser.uid.take(6)}",
+            name = cleanSpouse,
+            relationship = "Spouse",
+            gender = when (gender.lowercase()) {
+              "male" -> "Female"
+              "female" -> "Male"
+              else -> ""
+            }
+          )
+        )
+      }
+      cleanChildren.forEachIndexed { idx, child ->
+        if (merged.none { it.name.equals(child.name, ignoreCase = true) }) {
+          val rel = when (child.gender.lowercase()) {
+            "male", "boy" -> "Son"
+            "female", "girl" -> "Daughter"
+            else -> "Child"
+          }
+          merged.add(
+            com.example.core.model.FamilyMemberEntry(
+              id = child.id.ifBlank { "child_${idx + 1}" },
+              name = child.name,
+              relationship = rel,
+              dateOfBirth = child.dateOfBirth,
+              gender = child.gender
+            )
+          )
+        }
+      }
+      merged
+    } else {
+      emptyList()
+    }
+
     val resolvedPhotoUrl = com.example.core.util.ProfilePhotoHelper.resolvePhotoUrl(
       profilePhotoUrl,
       current?.photoUrl,
@@ -493,7 +567,27 @@ class AuthViewModel(
           familyId = resolvedFamilyId,
           familyName = resolvedFamilyName,
           familyMembers = effectiveDependents,
-          profilePhotoUrl = resolvedPhotoUrl
+          profilePhotoUrl = resolvedPhotoUrl,
+          pincode = pincode.trim(),
+          occupation = occupation.trim(),
+          maritalStatus = cleanMaritalStatus,
+          weddingAnniversary = cleanAnniversary,
+          spouseName = cleanSpouse,
+          childrenCount = effectiveChildrenCount,
+          children = cleanChildren,
+          fatherName = fatherName.trim(),
+          motherName = motherName.trim(),
+          parentsPhone = parentsPhone.trim(),
+          baptismDate = baptismDate.trim(),
+          baptismPlace = baptismPlace.trim(),
+          baptizedBy = baptizedBy.trim(),
+          holySpiritBaptized = holySpiritBaptized,
+          acceptedChurchDoctrine = acceptedChurchDoctrine,
+          acceptedChurchDiscipline = acceptedChurchDiscipline,
+          committedToTitheOffering = committedToTitheOffering,
+          committedToMonthlyDues = committedToMonthlyDues,
+          volunteeredGroups = cleanGroups,
+          ministryGroup = resolvedMinistryGroup
         ).getOrThrow()
 
         val token = ChurchIdGenerator.verificationTokenFor(membershipId)
@@ -508,10 +602,17 @@ class AuthViewModel(
           email = cleanEmail,
           dateOfBirth = dateOfBirth.trim(),
           gender = gender.trim(),
+          occupation = occupation.trim(),
           address = address.trim(),
+          pincode = pincode.trim(),
+          maritalStatus = cleanMaritalStatus,
+          weddingAnniversary = cleanAnniversary,
           fatherName = fatherName.trim(),
           motherName = motherName.trim(),
-          spouseName = spouseName.trim(),
+          parentsPhone = parentsPhone.trim(),
+          spouseName = cleanSpouse,
+          childrenCount = effectiveChildrenCount,
+          children = cleanChildren,
           familyId = resolvedFamilyId,
           familyName = resolvedFamilyName,
           familyRole = resolvedFamilyRole,
@@ -522,14 +623,18 @@ class AuthViewModel(
           baptismDate = baptismDate.trim(),
           baptismPlace = baptismPlace.trim(),
           baptizedBy = baptizedBy.trim(),
-          ministryGroup = ministryGroup.trim(),
+          holySpiritBaptized = holySpiritBaptized,
+          acceptedChurchDoctrine = acceptedChurchDoctrine,
+          acceptedChurchDiscipline = acceptedChurchDiscipline,
+          committedToTitheOffering = committedToTitheOffering,
+          committedToMonthlyDues = committedToMonthlyDues,
+          volunteeredGroups = cleanGroups,
+          ministryGroup = resolvedMinistryGroup,
           verificationToken = token
         )
         memberRepository.saveMemberProfile(memberRecord).getOrThrow()
 
         if (effectiveMode == "JOIN_EXISTING" && resolvedFamilyId.isNotBlank()) {
-          // Join the target household as a non-head member; if the head hasn't created a family doc yet,
-          // keep the pending familyId on the application/believer record for Pastor review.
           memberRepository.familyRepository.joinExistingFamily(
             targetFamilyId = resolvedFamilyId,
             joiningMember = memberRecord,

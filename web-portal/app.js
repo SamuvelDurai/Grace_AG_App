@@ -638,37 +638,153 @@ const actions = {
     }
   },
 
-  async submitBelieverRegistration({ fullName, phoneNumber, gender, dateOfBirth, baptismStatus, familyName, address }) {
+  async submitBelieverRegistration({
+    fullName,
+    phoneNumber,
+    email: emailInput = "",
+    gender,
+    dateOfBirth,
+    occupation = "",
+    address,
+    pincode = "",
+    maritalStatus = "SINGLE",
+    spouseName = "",
+    weddingAnniversary = "",
+    childrenCount = 0,
+    children = [],
+    fatherName = "",
+    motherName = "",
+    parentsPhone = "",
+    baptismStatus,
+    baptismDate = "",
+    baptismPlace = "",
+    baptizedBy = "",
+    holySpiritBaptized = false,
+    acceptedChurchDoctrine = false,
+    acceptedChurchDiscipline = false,
+    committedToTitheOffering = false,
+    committedToMonthlyDues = false,
+    volunteeredGroups = [],
+    familyName,
+    profilePhotoUrl = ""
+  }) {
     try {
       const uid = auth.currentUser?.uid;
       if (!uid) throw new Error("Please sign in first.");
       const cleanName = String(fullName || "").trim();
       const cleanPhone = String(phoneNumber || "").trim();
-      if (!cleanName || !cleanPhone) throw new Error("Name and mobile number are required.");
+      const cleanPincode = String(pincode || "").replace(/\D/g, "").slice(0, 6);
+      const cleanOccupation = String(occupation || "").trim();
+      if (!cleanName || cleanPhone.replace(/\D/g, "").length < 10) {
+        throw new Error("Full name and a valid 10-digit mobile number are required.");
+      }
+      if (!cleanOccupation) throw new Error("Please enter your occupation.");
+      if (cleanPincode.length !== 6) throw new Error("Please enter a valid 6-digit pincode.");
+      if (!acceptedChurchDoctrine || !acceptedChurchDiscipline || !committedToTitheOffering) {
+        throw new Error("Please tick all required Church Doctrine and Tithe & Offering commitment boxes.");
+      }
+      const cleanMarital = String(maritalStatus || "SINGLE");
+      const cleanSpouse = cleanMarital === "MARRIED" ? String(spouseName || "").trim() : "";
+      if (cleanMarital === "MARRIED" && !cleanSpouse) {
+        throw new Error("Please enter your spouse's full name.");
+      }
+      const cleanAnniversary = cleanMarital === "MARRIED" ? String(weddingAnniversary || "").trim() : "";
+      const cleanChildren = cleanMarital === "SINGLE"
+        ? []
+        : (Array.isArray(children) ? children : [])
+            .filter((c) => String(c?.name || "").trim())
+            .map((c, idx) => ({
+              id: String(c.id || `child_${idx + 1}`),
+              name: String(c.name || "").trim(),
+              gender: String(c.gender || "").trim(),
+              dateOfBirth: String(c.dateOfBirth || "").trim()
+            }));
+      const effectiveChildrenCount = Math.max(Number(childrenCount || 0), cleanChildren.length);
+      const cleanGroups = (Array.isArray(volunteeredGroups) ? volunteeredGroups : [])
+        .map((g) => String(g || "").trim())
+        .filter(Boolean);
+      const resolvedPhoto = String(profilePhotoUrl || "").trim() || state.currentUserProfile?.photoUrl || "";
+
       const churchId = state.churchId || DEFAULT_CHURCH_ID;
       const familyId = state.currentUserProfile?.familyId || `fam_${uid}`;
       const memberId = `mem_${uid}`;
       const membershipId = state.currentUserProfile?.membershipId || `GAG-${new Date().getFullYear()}-${String(Math.floor(1000 + Math.random() * 9000))}`;
       const cleanFamilyName = String(familyName || "").trim() || `${cleanName} Family`;
-      const email = auth.currentUser?.email || state.currentUserProfile?.email || "";
+      const email = String(emailInput || "").trim() || auth.currentUser?.email || state.currentUserProfile?.email || "";
+
+      const dependentMembers = [];
+      if (cleanSpouse) {
+        dependentMembers.push({
+          id: `spouse_${uid.slice(0, 6)}`,
+          name: cleanSpouse,
+          relationship: "Spouse",
+          gender: String(gender || "").toLowerCase() === "male" ? "Female" : "Male",
+          dateOfBirth: "",
+          baptismStatus: "NOT_BAPTIZED",
+          phoneNumber: "",
+          linkedUid: "",
+          membershipId: "",
+          profilePhotoUrl: ""
+        });
+      }
+      cleanChildren.forEach((child, idx) => {
+        const gLower = child.gender.toLowerCase();
+        dependentMembers.push({
+          id: child.id || `child_${idx + 1}`,
+          name: child.name,
+          relationship: gLower === "male" ? "Son" : gLower === "female" ? "Daughter" : "Child",
+          gender: child.gender,
+          dateOfBirth: child.dateOfBirth,
+          baptismStatus: "NOT_BAPTIZED",
+          phoneNumber: "",
+          linkedUid: "",
+          membershipId: "",
+          profilePhotoUrl: ""
+        });
+      });
+
+      const sharedFields = {
+        fullName: cleanName,
+        phoneNumber: cleanPhone,
+        email,
+        gender: String(gender || "Male"),
+        dateOfBirth: String(dateOfBirth || "").trim(),
+        occupation: cleanOccupation,
+        address: String(address || "").trim(),
+        pincode: cleanPincode,
+        maritalStatus: cleanMarital,
+        weddingAnniversary: cleanAnniversary,
+        spouseName: cleanSpouse,
+        childrenCount: effectiveChildrenCount,
+        children: cleanChildren,
+        fatherName: String(fatherName || "").trim(),
+        motherName: String(motherName || "").trim(),
+        parentsPhone: String(parentsPhone || "").trim(),
+        baptismStatus: String(baptismStatus || "NOT_BAPTIZED"),
+        baptismDate: String(baptismDate || "").trim(),
+        baptismPlace: String(baptismPlace || "").trim(),
+        baptizedBy: String(baptizedBy || "").trim(),
+        holySpiritBaptized: Boolean(holySpiritBaptized),
+        acceptedChurchDoctrine: Boolean(acceptedChurchDoctrine),
+        acceptedChurchDiscipline: Boolean(acceptedChurchDiscipline),
+        committedToTitheOffering: Boolean(committedToTitheOffering),
+        committedToMonthlyDues: Boolean(committedToMonthlyDues),
+        volunteeredGroups: cleanGroups,
+        ministryGroup: cleanGroups.join(", "),
+        profilePhotoUrl: resolvedPhoto
+      };
 
       await setDoc(doc(db, "believers", memberId), {
         memberId,
         uid,
         churchId,
         membershipId,
-        fullName: cleanName,
-        phoneNumber: cleanPhone,
-        email,
-        gender: String(gender || "Male"),
-        dateOfBirth: String(dateOfBirth || "").trim(),
-        baptismStatus: String(baptismStatus || "BAPTIZED"),
-        address: String(address || "").trim(),
+        ...sharedFields,
         familyId,
         familyName: cleanFamilyName,
         familyRole: "FAMILY_HEAD",
+        familyMembers: dependentMembers,
         membershipStatus: "PENDING",
-        profilePhotoUrl: state.currentUserProfile?.photoUrl || "",
         verificationToken: `GAG-VERIFY-${membershipId}`,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
@@ -678,13 +794,11 @@ const actions = {
         applicationId: uid,
         uid,
         churchId,
-        fullName: cleanName,
-        phoneNumber: cleanPhone,
-        email,
-        gender: String(gender || "Male"),
-        dateOfBirth: String(dateOfBirth || "").trim(),
-        baptismStatus: String(baptismStatus || "BAPTIZED"),
-        address: String(address || "").trim(),
+        ...sharedFields,
+        familyId,
+        familyName: cleanFamilyName,
+        familyMembersCount: 1 + dependentMembers.length,
+        familyMembers: dependentMembers,
         status: "PENDING",
         submittedAt: serverTimestamp()
       }, { merge: true });
@@ -697,22 +811,24 @@ const actions = {
         headMemberId: memberId,
         headName: cleanName,
         headPhone: cleanPhone,
-        address: String(address || "").trim(),
-        dependentMembers: [],
+        address: cleanPincode ? `${String(address || "").trim()}, PIN: ${cleanPincode}` : String(address || "").trim(),
+        dependentMembers,
         linkedMemberUids: [uid],
         sharedSubscriptionStatus: "PENDING",
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       }, { merge: true });
 
-      await updateDoc(doc(db, "users", uid), {
+      const userUpdate = {
         displayName: cleanName,
         phoneNumber: cleanPhone,
         membershipId,
         familyId,
         profileCompleted: true,
         updatedAt: serverTimestamp()
-      });
+      };
+      if (resolvedPhoto) userUpdate.photoUrl = resolvedPhoto;
+      await updateDoc(doc(db, "users", uid), userUpdate);
 
       const parsedDob = parseFlexibleMonthDay(dateOfBirth);
       if (parsedDob) {
@@ -721,7 +837,7 @@ const actions = {
           churchId,
           memberUid: uid,
           memberName: cleanName,
-          profilePhotoUrl: state.currentUserProfile?.photoUrl || "",
+          profilePhotoUrl: resolvedPhoto,
           type: "BIRTHDAY",
           monthDay: parsedDob.monthDay,
           displayDate: parsedDob.displayDate,
@@ -732,12 +848,33 @@ const actions = {
         }, { merge: true });
       }
 
+      if (cleanMarital === "MARRIED" && cleanAnniversary) {
+        const parsedAnniv = parseFlexibleMonthDay(cleanAnniversary);
+        if (parsedAnniv) {
+          await setDoc(doc(db, "churchCelebrations", `anniv_${uid}`), {
+            celebrationId: `anniv_${uid}`,
+            churchId,
+            memberUid: uid,
+            memberName: cleanSpouse ? `${cleanName} & ${cleanSpouse}` : cleanName,
+            profilePhotoUrl: resolvedPhoto,
+            type: "WEDDING_ANNIVERSARY",
+            monthDay: parsedAnniv.monthDay,
+            displayDate: parsedAnniv.displayDate,
+            wishCount: 0,
+            wishedByUids: [],
+            recentWishes: [],
+            updatedAt: serverTimestamp()
+          }, { merge: true });
+        }
+      }
+
       state.currentUserProfile = {
         ...state.currentUserProfile,
         displayName: cleanName,
         phoneNumber: cleanPhone,
         membershipId,
         familyId,
+        photoUrl: resolvedPhoto,
         profileCompleted: true
       };
       showToast("Registration submitted! Waiting for Pastor approval.", "success");

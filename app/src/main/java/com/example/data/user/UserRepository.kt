@@ -275,12 +275,32 @@ class UserRepository(private val db: FirebaseFirestore) {
     familyId: String = "",
     familyName: String = "",
     familyMembers: List<com.example.core.model.FamilyMemberEntry> = emptyList(),
-    profilePhotoUrl: String = ""
+    profilePhotoUrl: String = "",
+    pincode: String = "",
+    occupation: String = "",
+    maritalStatus: String = "SINGLE",
+    weddingAnniversary: String = "",
+    spouseName: String = "",
+    childrenCount: Int = 0,
+    children: List<com.example.core.model.ChildEntry> = emptyList(),
+    fatherName: String = "",
+    motherName: String = "",
+    parentsPhone: String = "",
+    baptismDate: String = "",
+    baptismPlace: String = "",
+    baptizedBy: String = "",
+    holySpiritBaptized: Boolean = false,
+    acceptedChurchDoctrine: Boolean = false,
+    acceptedChurchDiscipline: Boolean = false,
+    committedToTitheOffering: Boolean = false,
+    committedToMonthlyDues: Boolean = false,
+    volunteeredGroups: List<String> = emptyList(),
+    ministryGroup: String = ""
   ): Result<String> = runCatching {
     val uid = auth.currentUser?.uid ?: return@runCatching ""
     val docRef = db.collection("membershipApplications").document(uid)
-    val resolvedFamilyId = familyId.ifBlank { "fam_$uid" }
-    val resolvedFamilyName = familyName.trim().ifBlank { "${fullName.trim()} Family" }
+    val resolvedFamilyId = familyId.trim()
+    val resolvedFamilyName = familyName.trim()
     val serializedMembers = familyMembers.map { entry ->
       mapOf(
         "id" to entry.id,
@@ -292,6 +312,15 @@ class UserRepository(private val db: FirebaseFirestore) {
         "phoneNumber" to entry.phoneNumber
       )
     }
+    val serializedChildren = children.mapIndexed { idx, child ->
+      mapOf(
+        "id" to child.id.ifBlank { "child_${idx + 1}" },
+        "name" to child.name.trim(),
+        "gender" to child.gender.trim(),
+        "dateOfBirth" to child.dateOfBirth.trim()
+      )
+    }
+    val cleanGroups = volunteeredGroups.map { it.trim() }.filter { it.isNotBlank() }.distinct()
     val payload = hashMapOf<String, Any?>(
       "applicationId" to uid,
       "uid" to uid,
@@ -301,8 +330,28 @@ class UserRepository(private val db: FirebaseFirestore) {
       "email" to email.trim(),
       "dateOfBirth" to dateOfBirth.trim(),
       "gender" to gender.trim(),
+      "occupation" to occupation.trim(),
       "address" to address.trim(),
+      "pincode" to pincode.trim(),
+      "maritalStatus" to maritalStatus.ifBlank { "SINGLE" },
+      "weddingAnniversary" to weddingAnniversary.trim(),
+      "spouseName" to spouseName.trim(),
+      "childrenCount" to childrenCount.coerceAtLeast(serializedChildren.size),
+      "children" to serializedChildren,
+      "fatherName" to fatherName.trim(),
+      "motherName" to motherName.trim(),
+      "parentsPhone" to parentsPhone.trim(),
       "baptismStatus" to baptismStatus.ifBlank { "NOT_BAPTIZED" },
+      "baptismDate" to baptismDate.trim(),
+      "baptismPlace" to baptismPlace.trim(),
+      "baptizedBy" to baptizedBy.trim(),
+      "holySpiritBaptized" to holySpiritBaptized,
+      "acceptedChurchDoctrine" to acceptedChurchDoctrine,
+      "acceptedChurchDiscipline" to acceptedChurchDiscipline,
+      "committedToTitheOffering" to committedToTitheOffering,
+      "committedToMonthlyDues" to committedToMonthlyDues,
+      "volunteeredGroups" to cleanGroups,
+      "ministryGroup" to ministryGroup.trim().ifBlank { cleanGroups.joinToString(", ") },
       "familyId" to resolvedFamilyId,
       "familyName" to resolvedFamilyName,
       "familyMembersCount" to (1 + familyMembers.size),

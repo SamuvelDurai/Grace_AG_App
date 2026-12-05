@@ -11,7 +11,7 @@ object CsvExportHelper {
 
   fun buildMembersCsv(members: List<BelieverMember>): String {
     val sb = StringBuilder()
-    sb.appendLine("Membership ID,Full Name,Phone,Email,Gender,DOB,Baptism Status,Ministry Group,Family Name,Family ID,Family Size,Status,Address")
+    sb.appendLine("Membership ID,Full Name,Phone,Email,Gender,DOB,Occupation,Marital Status,Spouse,Children Count,Father,Mother,Baptism Status,Holy Spirit Baptized,Volunteered Groups,Doctrine Accepted,Tithe Committed,Family Name,Family ID,Family Size,Status,Address,Pincode")
     members.forEach { m ->
       sb.appendLine(
         listOf(
@@ -21,13 +21,23 @@ object CsvExportHelper {
           m.email,
           m.gender,
           m.dateOfBirth,
+          m.occupation,
+          m.maritalStatus,
+          m.spouseName,
+          m.childrenCount.toString(),
+          m.fatherName,
+          m.motherName,
           m.baptismStatus,
-          m.ministryGroup,
+          if (m.holySpiritBaptized) "Yes" else "No",
+          m.volunteeredGroups.ifEmpty { listOfNotNull(m.ministryGroup.takeIf { it.isNotBlank() }) }.joinToString("; "),
+          if (m.acceptedChurchDoctrine) "Yes" else "No",
+          if (m.committedToTitheOffering) "Yes" else "No",
           m.effectiveFamilyName(),
           m.effectiveFamilyId(),
           m.totalFamilyMembersCount().toString(),
           m.membershipStatus,
-          m.address
+          m.address,
+          m.pincode
         ).joinToString(",") { escapeCsv(it) }
       )
     }

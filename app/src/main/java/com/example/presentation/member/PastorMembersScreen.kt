@@ -388,8 +388,92 @@ fun PastorMembersScreen(
           if (app.email.isNotBlank()) Text("Email: ${app.email}", color = TextSlate)
           if (app.dateOfBirth.isNotBlank()) Text("DOB: ${app.dateOfBirth}", color = TextSlate)
           if (app.gender.isNotBlank()) Text("Gender: ${app.gender}", color = TextSlate)
-          if (app.address.isNotBlank()) Text("Address: ${app.address}", color = TextSlate)
-          Text("Baptism Status: ${app.baptismStatus}", color = ClassicChurchBlue, fontWeight = FontWeight.SemiBold)
+          if (app.occupation.isNotBlank()) Text("Occupation: ${app.occupation}", color = TextSlate)
+          if (app.address.isNotBlank()) {
+            val fullAddr = listOfNotNull(
+              app.address.trim().takeIf { it.isNotBlank() },
+              app.pincode.trim().takeIf { it.isNotBlank() }?.let { "PIN: $it" }
+            ).joinToString(", ")
+            Text("Address: $fullAddr", color = TextSlate)
+          }
+
+          HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 4.dp))
+          Text(
+            text = "Marital Status: ${app.maritalStatus.replace("_", " ")}",
+            fontWeight = FontWeight.SemiBold,
+            color = TextDeepNavy
+          )
+          if (app.spouseName.isNotBlank()) Text("Spouse: ${app.spouseName}", color = TextSlate)
+          if (app.weddingAnniversary.isNotBlank()) Text("Anniversary: ${app.weddingAnniversary}", color = TextSlate)
+          if (app.children.isNotEmpty() || app.childrenCount > 0) {
+            Text(
+              text = "Children (${maxOf(app.childrenCount, app.children.size)}):",
+              fontWeight = FontWeight.SemiBold,
+              color = ClassicChurchBlue,
+              fontSize = 12.sp
+            )
+            app.children.forEachIndexed { idx, child ->
+              val details = listOfNotNull(
+                child.gender.takeIf { it.isNotBlank() },
+                child.dateOfBirth.takeIf { it.isNotBlank() }?.let { "DOB: $it" }
+              ).joinToString(" • ")
+              Text(
+                text = "• ${idx + 1}. ${child.name}${if (details.isNotBlank()) " ($details)" else ""}",
+                color = TextSlate,
+                fontSize = 12.sp
+              )
+            }
+          }
+
+          if (app.fatherName.isNotBlank() || app.motherName.isNotBlank() || app.parentsPhone.isNotBlank()) {
+            HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 4.dp))
+            Text("Parents' Details", fontWeight = FontWeight.SemiBold, color = TextDeepNavy, fontSize = 12.sp)
+            if (app.fatherName.isNotBlank()) Text("Father: ${app.fatherName}", color = TextSlate, fontSize = 12.sp)
+            if (app.motherName.isNotBlank()) Text("Mother: ${app.motherName}", color = TextSlate, fontSize = 12.sp)
+            if (app.parentsPhone.isNotBlank()) Text("Parents Phone: ${app.parentsPhone}", color = TextSlate, fontSize = 12.sp)
+          }
+
+          HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 4.dp))
+          Text("Water Baptism: ${app.baptismStatus.replace("_", " ")}", color = ClassicChurchBlue, fontWeight = FontWeight.SemiBold)
+          if (app.baptismDate.isNotBlank()) Text("Baptism Date: ${app.baptismDate}", color = TextSlate, fontSize = 12.sp)
+          if (app.baptismPlace.isNotBlank()) Text("Baptism Place: ${app.baptismPlace}", color = TextSlate, fontSize = 12.sp)
+          if (app.baptizedBy.isNotBlank()) Text("Baptized By: ${app.baptizedBy}", color = TextSlate, fontSize = 12.sp)
+          Text(
+            text = "Holy Spirit Baptism: ${if (app.holySpiritBaptized) "Yes" else "Not indicated"}",
+            color = TextSlate,
+            fontSize = 12.sp
+          )
+
+          if (app.volunteeredGroups.isNotEmpty() || app.ministryGroup.isNotBlank()) {
+            HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 4.dp))
+            val groupsText = app.volunteeredGroups.ifEmpty { listOf(app.ministryGroup) }.joinToString(", ")
+            Text("Volunteered Fellowship / Groups:", fontWeight = FontWeight.SemiBold, color = TextDeepNavy, fontSize = 12.sp)
+            Text(groupsText, color = ClassicChurchBlue, fontSize = 12.sp)
+          }
+
+          HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 4.dp))
+          Text("Covenant Commitments", fontWeight = FontWeight.SemiBold, color = TextDeepNavy, fontSize = 12.sp)
+          Text(
+            text = "${if (app.acceptedChurchDoctrine) "✓" else "✗"} Church Doctrine & Statement of Faith",
+            color = if (app.acceptedChurchDoctrine) SuccessGreen else ErrorRed,
+            fontSize = 12.sp
+          )
+          Text(
+            text = "${if (app.acceptedChurchDiscipline) "✓" else "✗"} Worship Fellowship & Discipline",
+            color = if (app.acceptedChurchDiscipline) SuccessGreen else ErrorRed,
+            fontSize = 12.sp
+          )
+          Text(
+            text = "${if (app.committedToTitheOffering) "✓" else "✗"} Tithe & Offering Commitment",
+            color = if (app.committedToTitheOffering) SuccessGreen else ErrorRed,
+            fontSize = 12.sp
+          )
+          Text(
+            text = "${if (app.committedToMonthlyDues) "✓" else "○"} Monthly Family Subscription Support",
+            color = if (app.committedToMonthlyDues) SuccessGreen else TextSlate,
+            fontSize = 12.sp
+          )
+
           if (app.familyName.isNotBlank() || app.familyMembers.isNotEmpty()) {
             HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 4.dp))
             Text(
@@ -646,14 +730,53 @@ fun PastorMembersScreen(
           if (m.email.isNotBlank()) Text("Email: ${m.email}", color = TextSlate)
           if (m.dateOfBirth.isNotBlank()) Text("DOB: ${m.dateOfBirth}", color = TextSlate)
           if (m.gender.isNotBlank()) Text("Gender: ${m.gender}", color = TextSlate)
-          if (m.address.isNotBlank()) Text("Address: ${m.address}", color = TextSlate)
+          if (m.occupation.isNotBlank()) Text("Occupation: ${m.occupation}", color = TextSlate)
+          if (m.formattedAddressWithPincode().isNotBlank()) {
+            Text("Address: ${m.formattedAddressWithPincode()}", color = TextSlate)
+          }
+          Text("Marital Status: ${m.maritalStatus.replace("_", " ")}", color = TextDeepNavy, fontWeight = FontWeight.SemiBold)
+          if (m.spouseName.isNotBlank()) Text("Spouse: ${m.spouseName}", color = TextSlate)
+          if (m.weddingAnniversary.isNotBlank()) Text("Anniversary: ${m.weddingAnniversary}", color = TextSlate)
+          if (m.children.isNotEmpty() || m.childrenCount > 0) {
+            Text(
+              text = "Children (${maxOf(m.childrenCount, m.children.size)}):",
+              fontWeight = FontWeight.SemiBold,
+              color = ClassicChurchBlue,
+              fontSize = 12.sp
+            )
+            m.children.forEachIndexed { idx, child ->
+              val details = listOfNotNull(
+                child.gender.takeIf { it.isNotBlank() },
+                child.dateOfBirth.takeIf { it.isNotBlank() }?.let { "DOB: $it" }
+              ).joinToString(" • ")
+              Text(
+                text = "• ${idx + 1}. ${child.name}${if (details.isNotBlank()) " ($details)" else ""}",
+                color = TextSlate,
+                fontSize = 12.sp
+              )
+            }
+          }
           if (m.fatherName.isNotBlank()) Text("Father: ${m.fatherName}", color = TextSlate)
           if (m.motherName.isNotBlank()) Text("Mother: ${m.motherName}", color = TextSlate)
-          if (m.spouseName.isNotBlank()) Text("Spouse: ${m.spouseName}", color = TextSlate)
-          Text("Baptism: ${m.baptismStatus}", fontWeight = FontWeight.SemiBold, color = TextDeepNavy)
+          if (m.parentsPhone.isNotBlank()) Text("Parents Phone: ${m.parentsPhone}", color = TextSlate)
+          Text("Baptism: ${m.baptismStatus.replace("_", " ")}", fontWeight = FontWeight.SemiBold, color = TextDeepNavy)
+          if (m.baptismDate.isNotBlank()) Text("Baptism Date: ${m.baptismDate}", color = TextSlate)
           if (m.baptismPlace.isNotBlank()) Text("Baptized at: ${m.baptismPlace}", color = TextSlate)
           if (m.baptizedBy.isNotBlank()) Text("Baptized by: ${m.baptizedBy}", color = TextSlate)
-          if (m.ministryGroup.isNotBlank()) Text("Ministry: ${m.ministryGroup}", color = ClassicChurchBlue)
+          if (m.holySpiritBaptized) Text("Holy Spirit Baptism: Yes", color = ClassicChurchBlue, fontSize = 12.sp)
+          val volunteerText = m.volunteeredGroups.ifEmpty {
+            listOfNotNull(m.ministryGroup.takeIf { it.isNotBlank() })
+          }.joinToString(", ")
+          if (volunteerText.isNotBlank()) Text("Fellowship / Volunteer: $volunteerText", color = ClassicChurchBlue, fontSize = 12.sp)
+          if (m.acceptedChurchDoctrine || m.committedToTitheOffering) {
+            val badges = buildList {
+              if (m.acceptedChurchDoctrine) add("✓ Doctrine")
+              if (m.acceptedChurchDiscipline) add("✓ Fellowship")
+              if (m.committedToTitheOffering) add("✓ Tithe & Offering")
+              if (m.committedToMonthlyDues) add("✓ Monthly Dues")
+            }.joinToString("  ")
+            Text(badges, color = SuccessGreen, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+          }
           Text("Status: ${m.membershipStatus}", color = SuccessGreen, fontWeight = FontWeight.Bold)
 
           HorizontalDivider(color = SoftBlueBorder, modifier = Modifier.padding(vertical = 4.dp))

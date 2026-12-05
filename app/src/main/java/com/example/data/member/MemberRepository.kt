@@ -320,6 +320,19 @@ class MemberRepository(private val db: FirebaseFirestore) {
       )
     }
 
+    val serializedChildren = normalizedMember.children.mapIndexed { idx, child ->
+      mapOf(
+        "id" to child.id.ifBlank { "child_${idx + 1}" },
+        "name" to child.name.trim(),
+        "gender" to child.gender.trim(),
+        "dateOfBirth" to child.dateOfBirth.trim()
+      )
+    }
+    val cleanVolunteeredGroups = normalizedMember.volunteeredGroups
+      .map { it.trim() }
+      .filter { it.isNotBlank() }
+      .distinct()
+
     val payload = hashMapOf<String, Any?>(
       "memberId" to docId,
       "uid" to targetUid,
@@ -330,10 +343,17 @@ class MemberRepository(private val db: FirebaseFirestore) {
       "email" to normalizedMember.email,
       "dateOfBirth" to normalizedMember.dateOfBirth,
       "gender" to normalizedMember.gender,
+      "occupation" to normalizedMember.occupation.trim(),
       "address" to normalizedMember.address,
+      "pincode" to normalizedMember.pincode.trim(),
+      "maritalStatus" to normalizedMember.maritalStatus.ifBlank { "SINGLE" },
+      "weddingAnniversary" to normalizedMember.weddingAnniversary.trim(),
       "fatherName" to normalizedMember.fatherName,
       "motherName" to normalizedMember.motherName,
+      "parentsPhone" to normalizedMember.parentsPhone.trim(),
       "spouseName" to normalizedMember.spouseName,
+      "childrenCount" to normalizedMember.childrenCount.coerceAtLeast(serializedChildren.size),
+      "children" to serializedChildren,
       "familyId" to resolvedFamilyId,
       "familyName" to resolvedFamilyName,
       "familyRole" to normalizedMember.familyRole.ifBlank { "FAMILY_HEAD" },
@@ -344,7 +364,13 @@ class MemberRepository(private val db: FirebaseFirestore) {
       "baptismDate" to normalizedMember.baptismDate,
       "baptismPlace" to normalizedMember.baptismPlace,
       "baptizedBy" to normalizedMember.baptizedBy,
-      "ministryGroup" to normalizedMember.ministryGroup,
+      "holySpiritBaptized" to normalizedMember.holySpiritBaptized,
+      "acceptedChurchDoctrine" to normalizedMember.acceptedChurchDoctrine,
+      "acceptedChurchDiscipline" to normalizedMember.acceptedChurchDiscipline,
+      "committedToTitheOffering" to normalizedMember.committedToTitheOffering,
+      "committedToMonthlyDues" to normalizedMember.committedToMonthlyDues,
+      "volunteeredGroups" to cleanVolunteeredGroups,
+      "ministryGroup" to normalizedMember.ministryGroup.ifBlank { cleanVolunteeredGroups.joinToString(", ") },
       "verificationToken" to normalizedMember.verificationToken.ifBlank {
         ChurchIdGenerator.verificationTokenFor(normalizedMember.membershipId)
       },
@@ -408,6 +434,7 @@ class MemberRepository(private val db: FirebaseFirestore) {
 
     runCatching {
       celebrationRepository.syncBirthdayFromBeliever(syncedMember)
+      celebrationRepository.syncAnniversaryFromBeliever(syncedMember)
     }
   }
 
@@ -789,6 +816,17 @@ class MemberRepository(private val db: FirebaseFirestore) {
       userDocPhoto
     )
 
+    val resolvedChildren = if (existing?.children?.isNotEmpty() == true) {
+      existing.children
+    } else {
+      application.children
+    }
+    val resolvedVolunteeredGroups = if (existing?.volunteeredGroups?.isNotEmpty() == true) {
+      existing.volunteeredGroups
+    } else {
+      application.volunteeredGroups
+    }
+
     val newMember = BelieverMember(
       memberId = existing?.memberId?.ifBlank { null } ?: "mem_${application.uid}",
       uid = application.uid,
@@ -800,10 +838,18 @@ class MemberRepository(private val db: FirebaseFirestore) {
       email = application.email.ifBlank { existing?.email ?: "" },
       dateOfBirth = application.dateOfBirth.ifBlank { existing?.dateOfBirth ?: "" },
       gender = application.gender.ifBlank { existing?.gender ?: "" },
+      occupation = existing?.occupation?.ifBlank { null } ?: application.occupation,
       address = application.address.ifBlank { existing?.address ?: "" },
-      fatherName = existing?.fatherName ?: "",
-      motherName = existing?.motherName ?: "",
-      spouseName = existing?.spouseName ?: "",
+      pincode = existing?.pincode?.ifBlank { null } ?: application.pincode,
+      maritalStatus = existing?.maritalStatus?.takeIf { it.isNotBlank() && it != "SINGLE" }
+        ?: application.maritalStatus.ifBlank { existing?.maritalStatus ?: "SINGLE" },
+      weddingAnniversary = existing?.weddingAnniversary?.ifBlank { null } ?: application.weddingAnniversary,
+      fatherName = existing?.fatherName?.ifBlank { null } ?: application.fatherName,
+      motherName = existing?.motherName?.ifBlank { null } ?: application.motherName,
+      parentsPhone = existing?.parentsPhone?.ifBlank { null } ?: application.parentsPhone,
+      spouseName = existing?.spouseName?.ifBlank { null } ?: application.spouseName,
+      childrenCount = maxOf(existing?.childrenCount ?: 0, application.childrenCount, resolvedChildren.size),
+      children = resolvedChildren,
       familyId = resolvedFamilyId,
       familyName = resolvedFamilyName,
       familyRole = resolvedFamilyRole,
@@ -811,10 +857,17 @@ class MemberRepository(private val db: FirebaseFirestore) {
       churchJoiningDate = existing?.churchJoiningDate?.ifBlank { null } ?: "Today",
       membershipStatus = "ACTIVE",
       baptismStatus = existing?.baptismStatus?.ifBlank { null } ?: application.baptismStatus,
-      baptismDate = existing?.baptismDate ?: "",
-      baptismPlace = existing?.baptismPlace ?: "",
-      baptizedBy = existing?.baptizedBy ?: "",
-      ministryGroup = existing?.ministryGroup ?: "",
+      baptismDate = existing?.baptismDate?.ifBlank { null } ?: application.baptismDate,
+      baptismPlace = existing?.baptismPlace?.ifBlank { null } ?: application.baptismPlace,
+      baptizedBy = existing?.baptizedBy?.ifBlank { null } ?: application.baptizedBy,
+      holySpiritBaptized = (existing?.holySpiritBaptized == true) || application.holySpiritBaptized,
+      acceptedChurchDoctrine = (existing?.acceptedChurchDoctrine == true) || application.acceptedChurchDoctrine,
+      acceptedChurchDiscipline = (existing?.acceptedChurchDiscipline == true) || application.acceptedChurchDiscipline,
+      committedToTitheOffering = (existing?.committedToTitheOffering == true) || application.committedToTitheOffering,
+      committedToMonthlyDues = (existing?.committedToMonthlyDues == true) || application.committedToMonthlyDues,
+      volunteeredGroups = resolvedVolunteeredGroups,
+      ministryGroup = existing?.ministryGroup?.ifBlank { null }
+        ?: application.ministryGroup.ifBlank { resolvedVolunteeredGroups.joinToString(", ") },
       verificationToken = token
     )
 

@@ -1165,5 +1165,81 @@ class ExampleRobolectricTest {
       com.example.core.model.AnnouncementCategory.fromStringOrDefault("UNKNOWN_CUSTOM_VALUE")
     )
   }
+
+  @Test
+  fun `extended believer registration preserves marital children parents baptism commitments and volunteer groups`() = runBlocking {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val memberRepo = com.example.data.member.MemberRepository(context)
+    com.example.core.util.ChurchIdGenerator.resetLocalCountersForTest()
+
+    val app = com.example.core.model.MembershipApplication(
+      applicationId = "u_reg_full",
+      uid = "u_reg_full",
+      churchId = "church_main",
+      fullName = "Daniel Raj",
+      profilePhotoUrl = "https://example.com/photo.jpg",
+      phoneNumber = "+919876543210",
+      email = "daniel@example.com",
+      dateOfBirth = "14/05/1988",
+      gender = "Male",
+      occupation = "Civil Engineer",
+      address = "42 Faith Nagar, Anna Nagar, Chennai",
+      pincode = "600040",
+      maritalStatus = "MARRIED",
+      weddingAnniversary = "20/02/2015",
+      spouseName = "Hannah Daniel",
+      childrenCount = 2,
+      children = listOf(
+        com.example.core.model.ChildEntry(id = "child_1", name = "Caleb Daniel", gender = "Male", dateOfBirth = "10/06/2017"),
+        com.example.core.model.ChildEntry(id = "child_2", name = "Esther Daniel", gender = "Female", dateOfBirth = "03/09/2020")
+      ),
+      fatherName = "Joseph Raj",
+      motherName = "Mary Raj",
+      parentsPhone = "+919840012345",
+      baptismStatus = "BAPTIZED",
+      baptismDate = "12/04/2008",
+      baptismPlace = "GRACE AG Chennai",
+      baptizedBy = "Pastor Thomas",
+      holySpiritBaptized = true,
+      acceptedChurchDoctrine = true,
+      acceptedChurchDiscipline = true,
+      committedToTitheOffering = true,
+      committedToMonthlyDues = true,
+      volunteeredGroups = listOf("Worship & Choir", "Media & Tech", "Area Care Cell"),
+      familyId = "fam_u_reg_full",
+      familyName = "Daniel Raj Family"
+    )
+
+    val approved = memberRepo.approveApplication(app, reviewerUid = "pastor_1").getOrThrow()
+    assertEquals("Civil Engineer", approved.occupation)
+    assertEquals("600040", approved.pincode)
+    assertEquals("42 Faith Nagar, Anna Nagar, Chennai, PIN: 600040", approved.formattedAddressWithPincode())
+    assertEquals("MARRIED", approved.maritalStatus)
+    assertEquals("Hannah Daniel", approved.spouseName)
+    assertEquals("20/02/2015", approved.weddingAnniversary)
+    assertEquals(2, approved.childrenCount)
+    assertEquals(2, approved.children.size)
+    assertEquals("Caleb Daniel", approved.children[0].name)
+    assertEquals("Female", approved.children[1].gender)
+    assertEquals("03/09/2020", approved.children[1].dateOfBirth)
+    assertEquals("Joseph Raj", approved.fatherName)
+    assertEquals("Mary Raj", approved.motherName)
+    assertEquals("+919840012345", approved.parentsPhone)
+    assertEquals("12/04/2008", approved.baptismDate)
+    assertEquals("GRACE AG Chennai", approved.baptismPlace)
+    assertEquals("Pastor Thomas", approved.baptizedBy)
+    assertTrue(approved.holySpiritBaptized)
+    assertTrue(approved.acceptedChurchDoctrine)
+    assertTrue(approved.acceptedChurchDiscipline)
+    assertTrue(approved.committedToTitheOffering)
+    assertTrue(approved.committedToMonthlyDues)
+    assertEquals(listOf("Worship & Choir", "Media & Tech", "Area Care Cell"), approved.volunteeredGroups)
+
+    val csv = com.example.core.util.CsvExportHelper.buildMembersCsv(listOf(approved))
+    assertTrue(csv.contains("Civil Engineer"))
+    assertTrue(csv.contains("600040"))
+    assertTrue(csv.contains("Hannah Daniel"))
+    assertTrue(csv.contains("Worship & Choir; Media & Tech; Area Care Cell"))
+  }
 }
 

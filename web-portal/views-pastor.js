@@ -487,6 +487,7 @@ export function renderMembersView(container, state, actions) {
           <td>${statusBadge(u.accountStatus)}</td>
           <td>
             <div class="row-gap" style="flex-wrap:wrap;">
+              <button class="btn btn-outline btn-sm" data-view-member="${esc(u.uid)}" type="button">Details</button>
               ${
                 canManageStatusAndDelete && u.accountStatus !== "APPROVED"
                   ? `<button class="btn btn-success btn-sm" data-approve="${esc(u.uid)}" type="button">${approveLabel}</button>`
@@ -586,6 +587,76 @@ export function renderMembersView(container, state, actions) {
         u.familyId || ""
       ])
     );
+  });
+
+  container.querySelectorAll("[data-view-member]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const uid = btn.dataset.viewMember;
+      const u = state.users.find((x) => x.uid === uid);
+      if (!u) return;
+      const b = believerByUid.get(uid) || {};
+      const app = appByUid.get(uid) || {};
+      const pick = (k) => b[k] || app[k] || "";
+      const photo = resolvePhotoUrl(b.profilePhotoUrl, u.photoUrl, app.profilePhotoUrl);
+      const children = (Array.isArray(b.children) && b.children.length > 0 ? b.children : (Array.isArray(app.children) ? app.children : []));
+      const groups = (Array.isArray(b.volunteeredGroups) && b.volunteeredGroups.length > 0 ? b.volunteeredGroups : (Array.isArray(app.volunteeredGroups) ? app.volunteeredGroups : []));
+      const addrLine = [pick("address"), pick("pincode") ? `PIN: ${pick("pincode")}` : ""].filter(Boolean).join(", ");
+      const doctrineOk = Boolean(b.acceptedChurchDoctrine || app.acceptedChurchDoctrine);
+      const disciplineOk = Boolean(b.acceptedChurchDiscipline || app.acceptedChurchDiscipline);
+      const titheOk = Boolean(b.committedToTitheOffering || app.committedToTitheOffering);
+      const duesOk = Boolean(b.committedToMonthlyDues || app.committedToMonthlyDues);
+      const hsBaptized = Boolean(b.holySpiritBaptized || app.holySpiritBaptized);
+
+      openModal(
+        `Member Profile — ${u.displayName || pick("fullName") || "Believer"}`,
+        `
+        <div class="stack-sm" style="max-height:70vh;overflow:auto;">
+          <div class="member-cell" style="margin-bottom:4px;">
+            ${renderAvatar(u.displayName || pick("fullName") || "Member", photo)}
+            <div>
+              <strong style="font-size:16px;">${esc(u.displayName || pick("fullName") || "Member")}</strong>
+              <div class="muted">${esc(u.membershipId || b.membershipId || "Pending ID")} • ${esc(u.accountStatus || "PENDING")}</div>
+            </div>
+          </div>
+          <div class="kv-row"><span class="muted">Mobile</span><strong>${esc(u.phoneNumber || pick("phoneNumber") || "—")}</strong></div>
+          <div class="kv-row"><span class="muted">Email</span><strong>${esc(u.email || pick("email") || "—")}</strong></div>
+          <div class="kv-row"><span class="muted">Gender / DOB</span><strong>${esc([pick("gender"), pick("dateOfBirth")].filter(Boolean).join(" • ") || "—")}</strong></div>
+          <div class="kv-row"><span class="muted">Occupation</span><strong>${esc(pick("occupation") || "—")}</strong></div>
+          <div class="kv-row"><span class="muted">Address</span><strong>${esc(addrLine || "—")}</strong></div>
+          <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
+          <div class="kv-row"><span class="muted">Marital Status</span><strong>${esc(String(pick("maritalStatus") || "SINGLE").replace(/_/g, " "))}</strong></div>
+          ${pick("spouseName") ? `<div class="kv-row"><span class="muted">Spouse</span><strong>${esc(pick("spouseName"))}</strong></div>` : ""}
+          ${pick("weddingAnniversary") ? `<div class="kv-row"><span class="muted">Anniversary</span><strong>${esc(pick("weddingAnniversary"))}</strong></div>` : ""}
+          ${children.length > 0 ? `
+            <div>
+              <div class="muted" style="font-size:12px;font-weight:700;">Children (${children.length})</div>
+              ${children.map((c, idx) => `<div style="font-size:13px;margin-top:2px;">• ${idx + 1}. <strong>${esc(c.name)}</strong> (${esc([c.gender, c.dateOfBirth ? `DOB: ${c.dateOfBirth}` : ""].filter(Boolean).join(" • "))})</div>`).join("")}
+            </div>
+          ` : ""}
+          ${(pick("fatherName") || pick("motherName") || pick("parentsPhone")) ? `
+            <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
+            <div class="kv-row"><span class="muted">Father</span><strong>${esc(pick("fatherName") || "—")}</strong></div>
+            <div class="kv-row"><span class="muted">Mother</span><strong>${esc(pick("motherName") || "—")}</strong></div>
+            ${pick("parentsPhone") ? `<div class="kv-row"><span class="muted">Parents Phone</span><strong>${esc(pick("parentsPhone"))}</strong></div>` : ""}
+          ` : ""}
+          <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
+          <div class="kv-row"><span class="muted">Water Baptism</span><strong>${esc(String(pick("baptismStatus") || "NOT_BAPTIZED").replace(/_/g, " "))}</strong></div>
+          ${pick("baptismDate") ? `<div class="kv-row"><span class="muted">Baptism Date</span><strong>${esc(pick("baptismDate"))}</strong></div>` : ""}
+          ${pick("baptismPlace") ? `<div class="kv-row"><span class="muted">Baptism Place</span><strong>${esc(pick("baptismPlace"))}</strong></div>` : ""}
+          ${pick("baptizedBy") ? `<div class="kv-row"><span class="muted">Baptized By</span><strong>${esc(pick("baptizedBy"))}</strong></div>` : ""}
+          <div class="kv-row"><span class="muted">Holy Spirit Baptism</span><strong>${hsBaptized ? "Yes" : "Not indicated"}</strong></div>
+          <div class="kv-row"><span class="muted">Volunteered Groups</span><strong>${esc(groups.join(", ") || pick("ministryGroup") || "—")}</strong></div>
+          <hr style="border:none;border-top:1px solid var(--border);margin:4px 0;" />
+          <div style="font-size:12.5px;display:grid;gap:4px;">
+            <div>${doctrineOk ? "✅" : "⬜"} Church Doctrine &amp; Statement of Faith</div>
+            <div>${disciplineOk ? "✅" : "⬜"} Worship Fellowship &amp; Discipline</div>
+            <div>${titheOk ? "✅" : "⬜"} Tithe &amp; Offering Commitment</div>
+            <div>${duesOk ? "✅" : "⬜"} Monthly Family Subscription Support</div>
+          </div>
+        </div>
+        `
+      );
+    });
   });
 
   container.querySelectorAll("[data-approve]").forEach((btn) => {

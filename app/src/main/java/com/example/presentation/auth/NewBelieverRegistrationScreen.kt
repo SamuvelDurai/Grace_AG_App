@@ -8,6 +8,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,10 +31,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -63,25 +64,25 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.core.model.BelieverMember
+import com.example.core.model.ChildEntry
+import com.example.core.model.FamilyMemberEntry
 import com.example.core.util.ProfilePhotoHelper
 import com.example.presentation.common.MemberAvatar
+import com.example.presentation.member.HOUSEHOLD_RELATIONSHIP_ROLES
 import com.example.ui.theme.ClassicChurchBlue
 import com.example.ui.theme.CleanBackground
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.ErrorRedContainer
 import com.example.ui.theme.SoftBlueBorder
+import com.example.ui.theme.SoftBlueContainer
+import com.example.ui.theme.SuccessGreen
+import com.example.ui.theme.SuccessGreenContainer
 import com.example.ui.theme.SurfaceWhite
 import com.example.ui.theme.TextDeepNavy
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextSlate
 import com.example.ui.theme.TextWhite
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.material.icons.filled.PersonSearch
-import com.example.core.model.BelieverMember
-import com.example.presentation.member.HOUSEHOLD_RELATIONSHIP_ROLES
-import com.example.ui.theme.SoftBlueContainer
-import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.SuccessGreenContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,6 +101,7 @@ fun NewBelieverRegistrationScreen(
 
   val currentProfile = (authState as? AuthUiState.Authenticated)?.profile
 
+  // 1. Personal & Residential Info
   var fullName by remember { mutableStateOf(currentProfile?.displayName ?: "") }
   var phoneInput by remember {
     mutableStateOf(
@@ -109,23 +111,48 @@ fun NewBelieverRegistrationScreen(
   var email by remember { mutableStateOf(currentProfile?.email ?: "") }
   var dateOfBirth by remember { mutableStateOf("") }
   var gender by remember { mutableStateOf("") }
+  var occupation by remember { mutableStateOf("") }
   var address by remember { mutableStateOf("") }
+  var pincode by remember { mutableStateOf("") }
+
+  // 2. Marital Status & Children
+  var maritalStatus by remember { mutableStateOf("SINGLE") } // SINGLE, MARRIED, WIDOWED
+  var spouseName by remember { mutableStateOf("") }
+  var weddingAnniversary by remember { mutableStateOf("") }
+  var childrenCount by remember { mutableIntStateOf(0) }
+  var children by remember { mutableStateOf<List<ChildEntry>>(emptyList()) }
+
+  // 3. Parents' Details
+  var fatherName by remember { mutableStateOf("") }
+  var motherName by remember { mutableStateOf("") }
+  var parentsPhone by remember { mutableStateOf("") }
+
+  // 4. Baptism Details
   var baptismStatus by remember { mutableStateOf("NOT_BAPTIZED") }
   var baptismDate by remember { mutableStateOf("") }
   var baptismPlace by remember { mutableStateOf("") }
   var baptizedBy by remember { mutableStateOf("") }
-  var fatherName by remember { mutableStateOf("") }
-  var motherName by remember { mutableStateOf("") }
-  var spouseName by remember { mutableStateOf("") }
+  var holySpiritBaptized by remember { mutableStateOf(false) }
+
+  // 5. Fellowship & Volunteer Groups
+  var volunteeredGroups by remember { mutableStateOf<List<String>>(emptyList()) }
+  var ministryGroup by remember { mutableStateOf("") }
+
+  // 6. Church Doctrine & Tithe Commitments
+  var acceptedChurchDoctrine by remember { mutableStateOf(false) }
+  var acceptedChurchDiscipline by remember { mutableStateOf(false) }
+  var committedToTitheOffering by remember { mutableStateOf(false) }
+  var committedToMonthlyDues by remember { mutableStateOf(true) }
+
+  // 7. Household / Family Setup
   var familyName by remember { mutableStateOf("") }
-  var familyMembers by remember { mutableStateOf<List<com.example.core.model.FamilyMemberEntry>>(emptyList()) }
+  var familyMembers by remember { mutableStateOf<List<FamilyMemberEntry>>(emptyList()) }
   var familySetupMode by remember { mutableStateOf("INDIVIDUAL") } // INDIVIDUAL, JOIN_EXISTING, CREATE_HEAD
   var joinHeadSearchQuery by remember { mutableStateOf("") }
   var isSearchingJoinHead by remember { mutableStateOf(false) }
   var joinHeadError by remember { mutableStateOf<String?>(null) }
   var matchedJoinHead by remember { mutableStateOf<BelieverMember?>(null) }
   var joinRelationshipRole by remember { mutableStateOf("Spouse") }
-  var ministryGroup by remember { mutableStateOf("") }
 
   val coroutineScope = rememberCoroutineScope()
   var selectedPhotoUri by remember { mutableStateOf(currentProfile?.photoUrl.orEmpty()) }
@@ -151,6 +178,14 @@ fun NewBelieverRegistrationScreen(
   }
 
   var validationError by remember { mutableStateOf<String?>(null) }
+
+  fun resizeChildrenList(targetCount: Int) {
+    val safeCount = targetCount.coerceIn(0, 10)
+    childrenCount = safeCount
+    children = List(safeCount) { idx ->
+      children.getOrNull(idx) ?: ChildEntry(id = "child_${idx + 1}")
+    }
+  }
 
   LaunchedEffect(currentProfile?.uid) {
     if (fullName.isBlank() && !currentProfile?.displayName.isNullOrBlank()) {
@@ -193,28 +228,26 @@ fun NewBelieverRegistrationScreen(
         .navigationBarsPadding()
         .verticalScroll(scrollState)
         .padding(20.dp)
-        .imePadding()
+        .imePadding(),
+      verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-      Text(
-        text = stringResource(id = R.string.registration_title),
-        style = MaterialTheme.typography.headlineSmall.copy(
-          fontWeight = FontWeight.Bold,
-          color = TextDeepNavy,
-          fontSize = 24.sp
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+          text = stringResource(id = R.string.registration_title),
+          style = MaterialTheme.typography.headlineSmall.copy(
+            fontWeight = FontWeight.Bold,
+            color = TextDeepNavy,
+            fontSize = 24.sp
+          )
         )
-      )
-
-      Spacer(modifier = Modifier.height(6.dp))
-
-      Text(
-        text = stringResource(id = R.string.registration_subtitle),
-        style = MaterialTheme.typography.bodyMedium.copy(
-          color = TextSlate,
-          lineHeight = 20.sp
+        Text(
+          text = stringResource(id = R.string.registration_subtitle),
+          style = MaterialTheme.typography.bodyMedium.copy(
+            color = TextSlate,
+            lineHeight = 20.sp
+          )
         )
-      )
-
-      Spacer(modifier = Modifier.height(16.dp))
+      }
 
       val activeError = validationError ?: submissionError
       if (!activeError.isNullOrBlank()) {
@@ -231,39 +264,32 @@ fun NewBelieverRegistrationScreen(
             modifier = Modifier.padding(12.dp)
           )
         }
-        Spacer(modifier = Modifier.height(12.dp))
       }
 
-      // Personal & Contact Details Card
-      Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        border = BorderStroke(1.dp, SoftBlueBorder)
+      // 1. Personal Information, Profile Pic, Occupation & Full Residential Address with Pincode
+      RegistrationSectionCard(
+        stepNumber = 1,
+        title = "Personal & Residential Information",
+        subtitle = "Profile photo, occupation, mobile number & home address"
       ) {
-        Column(
-          modifier = Modifier.padding(18.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp)
+        Surface(
+          shape = RoundedCornerShape(14.dp),
+          color = if (selectedPhotoUri.isNotBlank()) SuccessGreenContainer else SoftBlueContainer,
+          border = BorderStroke(1.dp, if (selectedPhotoUri.isNotBlank()) SuccessGreen else SoftBlueBorder),
+          modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = !isEncodingPhoto) {
+              photoPickerLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+              )
+            }
+            .testTag("reg_photo_picker")
         ) {
-          Text(
-            text = "Personal & Contact Details",
-            style = MaterialTheme.typography.titleMedium.copy(
-              fontWeight = FontWeight.Bold,
-              color = TextDeepNavy
-            )
-          )
-
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .clickable(enabled = !isEncodingPhoto) {
-                photoPickerLauncher.launch(
-                  PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-              }
-              .padding(vertical = 4.dp)
-              .testTag("reg_photo_picker"),
+              .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
             Box(contentAlignment = Alignment.BottomEnd) {
@@ -297,7 +323,7 @@ fun NewBelieverRegistrationScreen(
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = if (selectedPhotoUri.isNotBlank()) "Profile Photo Ready" else "Add Profile Photo (Optional)",
+                text = if (selectedPhotoUri.isNotBlank()) "Profile Photo Selected" else "Upload Profile Photo",
                 style = MaterialTheme.typography.bodyMedium.copy(
                   fontWeight = FontWeight.Bold,
                   color = TextDeepNavy
@@ -309,531 +335,530 @@ fun NewBelieverRegistrationScreen(
               )
             }
           }
-
-          OutlinedTextField(
-            value = fullName,
-            onValueChange = { fullName = it; validationError = null },
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("reg_name_input"),
-            label = { Text(stringResource(id = R.string.full_name) + " *", color = TextSlate) },
-            singleLine = true,
-            colors = fieldColors
-          )
-
-          OutlinedTextField(
-            value = phoneInput,
-            onValueChange = { phoneInput = it; validationError = null },
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("reg_phone_input"),
-            label = { Text(stringResource(id = R.string.phone_label) + " *", color = TextSlate) },
-            placeholder = { Text("+91 9876543210", color = TextMuted) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-            singleLine = true,
-            colors = fieldColors
-          )
-
-          OutlinedTextField(
-            value = email,
-            onValueChange = { email = it },
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("reg_email_input"),
-            label = { Text(stringResource(id = R.string.email_optional), color = TextSlate) },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-            singleLine = true,
-            colors = fieldColors
-          )
-
-          OutlinedTextField(
-            value = dateOfBirth,
-            onValueChange = { dateOfBirth = it; validationError = null },
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("reg_dob_input"),
-            label = { Text("Date of Birth (DD/MM/YYYY) *", color = TextSlate) },
-            placeholder = { Text("15/08/1995", color = TextMuted) },
-            singleLine = true,
-            colors = fieldColors
-          )
-
-          Text(
-            text = "Gender *",
-            style = MaterialTheme.typography.labelMedium.copy(
-              fontWeight = FontWeight.Bold,
-              color = TextDeepNavy
-            )
-          )
-          Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf("Male", "Female").forEach { option ->
-              val selected = gender == option
-              FilterChip(
-                selected = selected,
-                onClick = {
-                  gender = option
-                  validationError = null
-                },
-                label = {
-                  Text(
-                    text = option,
-                    color = if (selected) TextWhite else TextDeepNavy,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                  )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = ClassicChurchBlue,
-                  selectedLabelColor = TextWhite,
-                  containerColor = SurfaceWhite,
-                  labelColor = TextDeepNavy
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                  enabled = true,
-                  selected = selected,
-                  borderColor = SoftBlueBorder,
-                  selectedBorderColor = ClassicChurchBlue
-                ),
-                modifier = Modifier.testTag("reg_gender_${option.lowercase()}")
-              )
-            }
-          }
-
-          OutlinedTextField(
-            value = address,
-            onValueChange = { address = it; validationError = null },
-            modifier = Modifier
-              .fillMaxWidth()
-              .testTag("reg_address_input"),
-            label = { Text("Residential Address *", color = TextSlate) },
-            maxLines = 3,
-            colors = fieldColors
-          )
         }
-      }
 
-      Spacer(modifier = Modifier.height(16.dp))
+        OutlinedTextField(
+          value = fullName,
+          onValueChange = { fullName = it; validationError = null },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reg_name_input"),
+          label = { Text(stringResource(id = R.string.full_name) + " *", color = TextSlate) },
+          singleLine = true,
+          colors = fieldColors
+        )
 
-      // Baptism & Family Details Card
-      Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        border = BorderStroke(1.dp, SoftBlueBorder)
-      ) {
-        Column(
-          modifier = Modifier.padding(18.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-          Text(
-            text = "Baptism & Family Details",
-            style = MaterialTheme.typography.titleMedium.copy(
-              fontWeight = FontWeight.Bold,
-              color = TextDeepNavy
-            )
+        OutlinedTextField(
+          value = phoneInput,
+          onValueChange = { phoneInput = it; validationError = null },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reg_phone_input"),
+          label = { Text("Mobile Number *", color = TextSlate) },
+          placeholder = { Text("+91 9876543210", color = TextMuted) },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+          singleLine = true,
+          colors = fieldColors
+        )
+
+        OutlinedTextField(
+          value = email,
+          onValueChange = { email = it },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reg_email_input"),
+          label = { Text(stringResource(id = R.string.email_optional), color = TextSlate) },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+          singleLine = true,
+          colors = fieldColors
+        )
+
+        OutlinedTextField(
+          value = dateOfBirth,
+          onValueChange = { dateOfBirth = it; validationError = null },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reg_dob_input"),
+          label = { Text("Date of Birth (DD/MM/YYYY) *", color = TextSlate) },
+          placeholder = { Text("DD/MM/YYYY", color = TextMuted) },
+          singleLine = true,
+          colors = fieldColors
+        )
+
+        Text(
+          text = "Gender *",
+          style = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.Bold,
+            color = TextDeepNavy
           )
-
-          Text(
-            text = "Water Baptism Status *",
-            style = MaterialTheme.typography.labelMedium.copy(
-              fontWeight = FontWeight.Bold,
-              color = TextDeepNavy
-            )
-          )
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-              "BAPTIZED" to "Baptized",
-              "NOT_BAPTIZED" to "Not Yet",
-              "PENDING" to "Requested"
-            ).forEach { (value, label) ->
-              val selected = baptismStatus == value
-              FilterChip(
-                selected = selected,
-                onClick = { baptismStatus = value },
-                label = {
-                  Text(
-                    text = label,
-                    color = if (selected) TextWhite else TextDeepNavy,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                  )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = ClassicChurchBlue,
-                  selectedLabelColor = TextWhite,
-                  containerColor = SurfaceWhite,
-                  labelColor = TextDeepNavy
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                  enabled = true,
-                  selected = selected,
-                  borderColor = SoftBlueBorder,
-                  selectedBorderColor = ClassicChurchBlue
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+          listOf("Male", "Female").forEach { option ->
+            val selected = gender == option
+            FilterChip(
+              selected = selected,
+              onClick = {
+                gender = option
+                validationError = null
+              },
+              label = {
+                Text(
+                  text = option,
+                  color = if (selected) TextWhite else TextDeepNavy,
+                  fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                 )
+              },
+              colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = ClassicChurchBlue,
+                selectedLabelColor = TextWhite,
+                containerColor = SurfaceWhite,
+                labelColor = TextDeepNavy
+              ),
+              border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selected,
+                borderColor = SoftBlueBorder,
+                selectedBorderColor = ClassicChurchBlue
+              ),
+              modifier = Modifier.testTag("reg_gender_${option.lowercase()}")
+            )
+          }
+        }
+
+        OutlinedTextField(
+          value = occupation,
+          onValueChange = { occupation = it; validationError = null },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reg_occupation_input"),
+          label = { Text("Occupation / Profession *", color = TextSlate) },
+          placeholder = { Text("Enter your occupation or profession", color = TextMuted) },
+          singleLine = true,
+          colors = fieldColors
+        )
+
+        OutlinedTextField(
+          value = address,
+          onValueChange = { address = it; validationError = null },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reg_address_input"),
+          label = { Text("Full Residential Address *", color = TextSlate) },
+          placeholder = { Text("Door no, street, area, city & state", color = TextMuted) },
+          maxLines = 3,
+          colors = fieldColors
+        )
+
+        OutlinedTextField(
+          value = pincode,
+          onValueChange = { raw ->
+            pincode = raw.filter { it.isDigit() }.take(6)
+            validationError = null
+          },
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("reg_pincode_input"),
+          label = { Text("Pincode (6 digits) *", color = TextSlate) },
+          placeholder = { Text("600001", color = TextMuted) },
+          keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+          singleLine = true,
+          colors = fieldColors
+        )
+      }
+
+      // 2. Marital Status, Spouse & Dynamic Children List
+      MaritalAndChildrenSection(
+        maritalStatus = maritalStatus,
+        onMaritalStatusChange = { next ->
+          maritalStatus = next
+          validationError = null
+          if (next == "SINGLE") {
+            spouseName = ""
+            weddingAnniversary = ""
+            resizeChildrenList(0)
+          }
+        },
+        spouseName = spouseName,
+        onSpouseNameChange = { spouseName = it; validationError = null },
+        weddingAnniversary = weddingAnniversary,
+        onWeddingAnniversaryChange = { weddingAnniversary = it },
+        childrenCount = childrenCount,
+        onChildrenCountChange = { nextCount ->
+          resizeChildrenList(nextCount)
+          validationError = null
+        },
+        children = children,
+        onUpdateChild = { index, updatedChild ->
+          children = children.mapIndexed { i, existing ->
+            if (i == index) updatedChild else existing
+          }
+          validationError = null
+        },
+        fieldColors = fieldColors
+      )
+
+      // 3. Parents' Details
+      ParentsDetailsSection(
+        fatherName = fatherName,
+        onFatherNameChange = { fatherName = it },
+        motherName = motherName,
+        onMotherNameChange = { motherName = it },
+        parentsPhone = parentsPhone,
+        onParentsPhoneChange = { parentsPhone = it },
+        fieldColors = fieldColors
+      )
+
+      // 4. Baptism Details
+      BaptismDetailsSection(
+        baptismStatus = baptismStatus,
+        onBaptismStatusChange = { baptismStatus = it },
+        baptismDate = baptismDate,
+        onBaptismDateChange = { baptismDate = it },
+        baptismPlace = baptismPlace,
+        onBaptismPlaceChange = { baptismPlace = it },
+        baptizedBy = baptizedBy,
+        onBaptizedByChange = { baptizedBy = it },
+        holySpiritBaptized = holySpiritBaptized,
+        onHolySpiritBaptizedChange = { holySpiritBaptized = it },
+        fieldColors = fieldColors
+      )
+
+      // 5. Fellowship & Volunteer Groups
+      FellowshipVolunteerSection(
+        selectedGroups = volunteeredGroups,
+        onToggleGroup = { groupName ->
+          volunteeredGroups = if (groupName in volunteeredGroups) {
+            volunteeredGroups - groupName
+          } else {
+            volunteeredGroups + groupName
+          }
+        },
+        customMinistryNote = ministryGroup,
+        onCustomMinistryNoteChange = { ministryGroup = it },
+        fieldColors = fieldColors
+      )
+
+      // 6. Church Doctrine & Tithe / Offering Commitments
+      CommitmentsChecklistSection(
+        acceptedChurchDoctrine = acceptedChurchDoctrine,
+        onAcceptedChurchDoctrineChange = { acceptedChurchDoctrine = it; validationError = null },
+        acceptedChurchDiscipline = acceptedChurchDiscipline,
+        onAcceptedChurchDisciplineChange = { acceptedChurchDiscipline = it; validationError = null },
+        committedToTitheOffering = committedToTitheOffering,
+        onCommittedToTitheOfferingChange = { committedToTitheOffering = it; validationError = null },
+        committedToMonthlyDues = committedToMonthlyDues,
+        onCommittedToMonthlyDuesChange = { committedToMonthlyDues = it }
+      )
+
+      // 7. Household / Family Setup Card (Individual, Join Existing Family, or Start New Household)
+      RegistrationSectionCard(
+        stepNumber = 7,
+        title = "Household & Family Link",
+        subtitle = "Only one Family Head is needed per household"
+      ) {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          listOf(
+            "INDIVIDUAL" to "Individual / Later",
+            "JOIN_EXISTING" to "Join Existing Family",
+            "CREATE_HEAD" to "Start New Family (Head)"
+          ).forEach { (modeKey, label) ->
+            val selected = familySetupMode == modeKey
+            FilterChip(
+              selected = selected,
+              onClick = {
+                familySetupMode = modeKey
+                validationError = null
+                joinHeadError = null
+              },
+              label = {
+                Text(
+                  text = label,
+                  color = if (selected) TextWhite else TextDeepNavy,
+                  fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                  fontSize = 12.sp
+                )
+              },
+              colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = ClassicChurchBlue,
+                selectedLabelColor = TextWhite,
+                containerColor = SurfaceWhite,
+                labelColor = TextDeepNavy
+              ),
+              border = FilterChipDefaults.filterChipBorder(
+                enabled = true,
+                selected = selected,
+                borderColor = SoftBlueBorder,
+                selectedBorderColor = ClassicChurchBlue
+              ),
+              modifier = Modifier.testTag("reg_family_mode_${modeKey.lowercase()}")
+            )
+          }
+        }
+
+        when (familySetupMode) {
+          "INDIVIDUAL" -> {
+            Surface(
+              shape = RoundedCornerShape(10.dp),
+              color = SoftBlueContainer,
+              border = BorderStroke(1.dp, SoftBlueBorder),
+              modifier = Modifier.fillMaxWidth()
+            ) {
+              Text(
+                text = "You will register as an Individual believer (not a duplicate Household Head). You can join a family or start a household anytime from your Profile.",
+                style = MaterialTheme.typography.bodySmall.copy(color = TextDeepNavy),
+                modifier = Modifier.padding(12.dp)
               )
             }
           }
 
-          if (baptismStatus == "BAPTIZED") {
-            OutlinedTextField(
-              value = baptismDate,
-              onValueChange = { baptismDate = it },
+          "JOIN_EXISTING" -> {
+            Row(
               modifier = Modifier.fillMaxWidth(),
-              label = { Text("Baptism Date (Optional)", color = TextSlate) },
-              placeholder = { Text("DD/MM/YYYY", color = TextMuted) },
-              singleLine = true,
-              colors = fieldColors
-            )
-            OutlinedTextField(
-              value = baptismPlace,
-              onValueChange = { baptismPlace = it },
-              modifier = Modifier.fillMaxWidth(),
-              label = { Text("Baptism Church / Place (Optional)", color = TextSlate) },
-              singleLine = true,
-              colors = fieldColors
-            )
-            OutlinedTextField(
-              value = baptizedBy,
-              onValueChange = { baptizedBy = it },
-              modifier = Modifier.fillMaxWidth(),
-              label = { Text("Baptized By Pastor (Optional)", color = TextSlate) },
-              singleLine = true,
-              colors = fieldColors
-            )
-          }
-
-          OutlinedTextField(
-            value = fatherName,
-            onValueChange = { fatherName = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Father's Name (Optional)", color = TextSlate) },
-            singleLine = true,
-            colors = fieldColors
-          )
-
-          OutlinedTextField(
-            value = motherName,
-            onValueChange = { motherName = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Mother's Name (Optional)", color = TextSlate) },
-            singleLine = true,
-            colors = fieldColors
-          )
-
-          OutlinedTextField(
-            value = spouseName,
-            onValueChange = { spouseName = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Spouse Name (If Married)", color = TextSlate) },
-            singleLine = true,
-            colors = fieldColors
-          )
-
-          OutlinedTextField(
-            value = ministryGroup,
-            onValueChange = { ministryGroup = it },
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Preferred Area Cell / Ministry (Optional)", color = TextSlate) },
-            placeholder = { Text("Enter ministry or care cell name", color = TextMuted) },
-            singleLine = true,
-            colors = fieldColors
-          )
-        }
-      }
-
-      Spacer(modifier = Modifier.height(16.dp))
-
-      // Household / Family Setup Card (Individual, Join Existing Family, or Start New Household)
-      Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
-        border = BorderStroke(1.dp, SoftBlueBorder)
-      ) {
-        Column(
-          modifier = Modifier.padding(18.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-          Text(
-            text = "Household & Family Setup",
-            style = MaterialTheme.typography.titleMedium.copy(
-              fontWeight = FontWeight.Bold,
-              color = TextDeepNavy
-            )
-          )
-          Text(
-            text = "Choose how you belong to a church household. Only one Family Head is needed per household.",
-            style = MaterialTheme.typography.bodySmall.copy(color = TextSlate)
-          )
-
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            listOf(
-              "INDIVIDUAL" to "Individual / Later",
-              "JOIN_EXISTING" to "Join Existing Family",
-              "CREATE_HEAD" to "Start New Family (Head)"
-            ).forEach { (modeKey, label) ->
-              val selected = familySetupMode == modeKey
-              FilterChip(
-                selected = selected,
-                onClick = {
-                  familySetupMode = modeKey
-                  validationError = null
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              OutlinedTextField(
+                value = joinHeadSearchQuery,
+                onValueChange = {
+                  joinHeadSearchQuery = it
                   joinHeadError = null
                 },
-                label = {
-                  Text(
-                    text = label,
-                    color = if (selected) TextWhite else TextDeepNavy,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    fontSize = 12.sp
-                  )
-                },
-                colors = FilterChipDefaults.filterChipColors(
-                  selectedContainerColor = ClassicChurchBlue,
-                  selectedLabelColor = TextWhite,
-                  containerColor = SurfaceWhite,
-                  labelColor = TextDeepNavy
-                ),
-                border = FilterChipDefaults.filterChipBorder(
-                  enabled = true,
-                  selected = selected,
-                  borderColor = SoftBlueBorder,
-                  selectedBorderColor = ClassicChurchBlue
-                ),
-                modifier = Modifier.testTag("reg_family_mode_${modeKey.lowercase()}")
+                label = { Text("Family Head's Member ID or Phone *", color = TextSlate, fontSize = 12.sp) },
+                placeholder = { Text("Enter Membership ID or mobile number", color = TextMuted) },
+                singleLine = true,
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("reg_join_family_search_input"),
+                colors = fieldColors
               )
-            }
-          }
-
-          when (familySetupMode) {
-            "INDIVIDUAL" -> {
-              Surface(
+              Button(
+                onClick = {
+                  joinHeadError = null
+                  if (joinHeadSearchQuery.isBlank()) {
+                    joinHeadError = "Enter your Family Head's Membership ID or 10-digit phone number."
+                    return@Button
+                  }
+                  isSearchingJoinHead = true
+                  coroutineScope.launch {
+                    val res = viewModel.lookupFamilyHeadByIdOrPhone(
+                      query = joinHeadSearchQuery,
+                      churchId = currentProfile?.churchId?.ifBlank { "church_main" } ?: "church_main"
+                    )
+                    isSearchingJoinHead = false
+                    res.onSuccess { found ->
+                      when {
+                        found == null -> {
+                          matchedJoinHead = null
+                          joinHeadError = "No registered member found with that Membership ID or Phone."
+                        }
+                        found.uid == currentProfile?.uid -> {
+                          matchedJoinHead = null
+                          joinHeadError = "You cannot join your own account. Enter your Family Head's ID or phone."
+                        }
+                        else -> matchedJoinHead = found
+                      }
+                    }.onFailure { err ->
+                      joinHeadError = com.example.core.util.FriendlyErrorMessage.from(err, "Unable to search right now. Please try again.")
+                    }
+                  }
+                },
+                enabled = !isSearchingJoinHead,
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = ClassicChurchBlue,
+                  contentColor = TextWhite
+                ),
                 shape = RoundedCornerShape(10.dp),
-                color = SoftBlueContainer,
-                border = BorderStroke(1.dp, SoftBlueBorder),
+                modifier = Modifier
+                  .heightIn(min = 48.dp)
+                  .testTag("reg_join_family_lookup_button")
+              ) {
+                if (isSearchingJoinHead) {
+                  CircularProgressIndicator(
+                    color = TextWhite,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                  )
+                } else {
+                  Icon(
+                    imageVector = Icons.Default.PersonSearch,
+                    contentDescription = "Search Family Head",
+                    tint = TextWhite,
+                    modifier = Modifier.size(18.dp)
+                  )
+                }
+              }
+            }
+
+            if (!joinHeadError.isNullOrBlank()) {
+              Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = ErrorRedContainer,
+                border = BorderStroke(1.dp, ErrorRed),
                 modifier = Modifier.fillMaxWidth()
               ) {
                 Text(
-                  text = "You will register as an Individual believer (not a duplicate Household Head). You can join a family or start a household anytime from your Profile.",
-                  style = MaterialTheme.typography.bodySmall.copy(color = TextDeepNavy),
-                  modifier = Modifier.padding(12.dp)
+                  text = joinHeadError!!,
+                  color = ErrorRed,
+                  style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                  modifier = Modifier.padding(10.dp)
                 )
               }
             }
 
-            "JOIN_EXISTING" -> {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            if (matchedJoinHead != null) {
+              val head = matchedJoinHead!!
+              val targetFamName = head.familyName.ifBlank { "${head.fullName} Family" }
+              val targetFamId = head.familyId.ifBlank { "fam_${head.uid}" }
+              Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SuccessGreenContainer,
+                border = BorderStroke(1.dp, SuccessGreen),
+                modifier = Modifier.fillMaxWidth()
               ) {
-                OutlinedTextField(
-                  value = joinHeadSearchQuery,
-                  onValueChange = {
-                    joinHeadSearchQuery = it
-                    joinHeadError = null
-                  },
-                  label = { Text("Family Head's Member ID or Phone *", color = TextSlate, fontSize = 12.sp) },
-                  placeholder = { Text("Enter Membership ID or mobile number", color = TextMuted) },
-                  singleLine = true,
-                  modifier = Modifier
-                    .weight(1f)
-                    .testTag("reg_join_family_search_input"),
-                  colors = fieldColors
-                )
-                Button(
-                  onClick = {
-                    joinHeadError = null
-                    if (joinHeadSearchQuery.isBlank()) {
-                      joinHeadError = "Enter your Family Head's Membership ID or 10-digit phone number."
-                      return@Button
-                    }
-                    isSearchingJoinHead = true
-                    coroutineScope.launch {
-                      val res = viewModel.lookupFamilyHeadByIdOrPhone(
-                        query = joinHeadSearchQuery,
-                        churchId = currentProfile?.churchId?.ifBlank { "church_main" } ?: "church_main"
-                      )
-                      isSearchingJoinHead = false
-                      res.onSuccess { found ->
-                        when {
-                          found == null -> {
-                            matchedJoinHead = null
-                            joinHeadError = "No registered member found with that Membership ID or Phone."
-                          }
-                          found.uid == currentProfile?.uid -> {
-                            matchedJoinHead = null
-                            joinHeadError = "You cannot join your own account. Enter your Family Head's ID or phone."
-                          }
-                          else -> matchedJoinHead = found
-                        }
-                      }.onFailure { err ->
-                        joinHeadError = com.example.core.util.FriendlyErrorMessage.from(err, "Unable to search right now. Please try again.")
-                      }
-                    }
-                  },
-                  enabled = !isSearchingJoinHead,
-                  colors = ButtonDefaults.buttonColors(
-                    containerColor = ClassicChurchBlue,
-                    contentColor = TextWhite
-                  ),
-                  shape = RoundedCornerShape(10.dp),
-                  modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("reg_join_family_lookup_button")
-                ) {
-                  if (isSearchingJoinHead) {
-                    CircularProgressIndicator(
-                      color = TextWhite,
-                      strokeWidth = 2.dp,
-                      modifier = Modifier.size(16.dp)
-                    )
-                  } else {
-                    Icon(
-                      imageVector = Icons.Default.PersonSearch,
-                      contentDescription = "Search Family Head",
-                      tint = TextWhite,
-                      modifier = Modifier.size(18.dp)
-                    )
-                  }
-                }
-              }
-
-              if (!joinHeadError.isNullOrBlank()) {
-                Surface(
-                  shape = RoundedCornerShape(8.dp),
-                  color = ErrorRedContainer,
-                  border = BorderStroke(1.dp, ErrorRed),
-                  modifier = Modifier.fillMaxWidth()
-                ) {
-                  Text(
-                    text = joinHeadError!!,
-                    color = ErrorRed,
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.padding(10.dp)
-                  )
-                }
-              }
-
-              if (matchedJoinHead != null) {
-                val head = matchedJoinHead!!
-                val targetFamName = head.familyName.ifBlank { "${head.fullName} Family" }
-                val targetFamId = head.familyId.ifBlank { "fam_${head.uid}" }
-                Surface(
-                  shape = RoundedCornerShape(12.dp),
-                  color = SuccessGreenContainer,
-                  border = BorderStroke(1.dp, SuccessGreen),
-                  modifier = Modifier.fillMaxWidth()
-                ) {
-                  Row(
-                    modifier = Modifier.padding(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                  ) {
-                    MemberAvatar(
-                      photoUrl = head.profilePhotoUrl,
-                      displayName = head.fullName,
-                      size = 42.dp
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                      Text(
-                        text = targetFamName,
-                        fontWeight = FontWeight.Bold,
-                        color = TextDeepNavy,
-                        fontSize = 14.sp
-                      )
-                      Text(
-                        text = "Head: ${head.fullName} • ${head.membershipId}",
-                        color = SuccessGreen,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 12.sp
-                      )
-                      Text(
-                        text = "Family ID: $targetFamId",
-                        color = TextSlate,
-                        fontSize = 11.sp
-                      )
-                    }
-                  }
-                }
-
-                Text(
-                  text = "Your Role in this Family *",
-                  style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = TextDeepNavy
-                  )
-                )
                 Row(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                  modifier = Modifier.padding(12.dp),
+                  verticalAlignment = Alignment.CenterVertically
                 ) {
-                  HOUSEHOLD_RELATIONSHIP_ROLES.forEach { role ->
-                    val selected = joinRelationshipRole == role
-                    FilterChip(
-                      selected = selected,
-                      onClick = { joinRelationshipRole = role },
-                      label = {
-                        Text(
-                          text = role,
-                          color = if (selected) TextWhite else TextDeepNavy,
-                          fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                        )
-                      },
-                      colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = ClassicChurchBlue,
-                        selectedLabelColor = TextWhite,
-                        containerColor = SurfaceWhite,
-                        labelColor = TextDeepNavy
-                      ),
-                      border = FilterChipDefaults.filterChipBorder(
-                        enabled = true,
-                        selected = selected,
-                        borderColor = SoftBlueBorder,
-                        selectedBorderColor = ClassicChurchBlue
-                      )
+                  MemberAvatar(
+                    photoUrl = head.profilePhotoUrl,
+                    displayName = head.fullName,
+                    size = 42.dp
+                  )
+                  Spacer(modifier = Modifier.width(10.dp))
+                  Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                      text = targetFamName,
+                      fontWeight = FontWeight.Bold,
+                      color = TextDeepNavy,
+                      fontSize = 14.sp
+                    )
+                    Text(
+                      text = "Head: ${head.fullName} • ${head.membershipId}",
+                      color = SuccessGreen,
+                      fontWeight = FontWeight.SemiBold,
+                      fontSize = 12.sp
+                    )
+                    Text(
+                      text = "Family ID: $targetFamId",
+                      color = TextSlate,
+                      fontSize = 11.sp
                     )
                   }
                 }
               }
-            }
 
-            else -> {
-              com.example.presentation.member.FamilyMembersSection(
-                familyName = familyName,
-                onFamilyNameChange = { familyName = it },
-                familyMembers = familyMembers,
-                onAddMember = { entry -> familyMembers = familyMembers + entry },
-                onUpdateMember = { entry ->
-                  familyMembers = familyMembers.map { if (it.id == entry.id) entry else it }
-                },
-                onRemoveMember = { id ->
-                  familyMembers = familyMembers.filterNot { it.id == id }
-                }
+              Text(
+                text = "Your Role in this Family *",
+                style = MaterialTheme.typography.labelMedium.copy(
+                  fontWeight = FontWeight.Bold,
+                  color = TextDeepNavy
+                )
               )
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+              ) {
+                HOUSEHOLD_RELATIONSHIP_ROLES.forEach { role ->
+                  val selected = joinRelationshipRole == role
+                  FilterChip(
+                    selected = selected,
+                    onClick = { joinRelationshipRole = role },
+                    label = {
+                      Text(
+                        text = role,
+                        color = if (selected) TextWhite else TextDeepNavy,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                      )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                      selectedContainerColor = ClassicChurchBlue,
+                      selectedLabelColor = TextWhite,
+                      containerColor = SurfaceWhite,
+                      labelColor = TextDeepNavy
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                      enabled = true,
+                      selected = selected,
+                      borderColor = SoftBlueBorder,
+                      selectedBorderColor = ClassicChurchBlue
+                    )
+                  )
+                }
+              }
             }
+          }
+
+          else -> {
+            if (maritalStatus == "MARRIED" && (spouseName.isNotBlank() || childrenCount > 0)) {
+              Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SuccessGreenContainer,
+                border = BorderStroke(1.dp, SuccessGreen),
+                modifier = Modifier.fillMaxWidth()
+              ) {
+                Text(
+                  text = "Your spouse and $childrenCount child(ren) entered above will be automatically added to this household roster. Add any additional relatives below if needed.",
+                  style = MaterialTheme.typography.bodySmall.copy(color = TextDeepNavy),
+                  modifier = Modifier.padding(10.dp)
+                )
+              }
+            }
+            com.example.presentation.member.FamilyMembersSection(
+              familyName = familyName,
+              onFamilyNameChange = { familyName = it },
+              familyMembers = familyMembers,
+              onAddMember = { entry -> familyMembers = familyMembers + entry },
+              onUpdateMember = { entry ->
+                familyMembers = familyMembers.map { if (it.id == entry.id) entry else it }
+              },
+              onRemoveMember = { id ->
+                familyMembers = familyMembers.filterNot { it.id == id }
+              }
+            )
           }
         }
       }
 
-      Spacer(modifier = Modifier.height(22.dp))
+      Spacer(modifier = Modifier.height(6.dp))
 
       Button(
         onClick = {
           val phoneDigits = phoneInput.filter { it.isDigit() }
+          val pincodeDigits = pincode.filter { it.isDigit() }
+          val missingChildIndex = if (maritalStatus != "SINGLE" && childrenCount > 0) {
+            (0 until childrenCount).firstOrNull { idx ->
+              val c = children.getOrNull(idx)
+              c == null || c.name.isBlank() || c.gender.isBlank() || c.dateOfBirth.isBlank()
+            }
+          } else {
+            null
+          }
+
           when {
             fullName.isBlank() -> validationError = "Please enter your full name."
             phoneDigits.length < 10 -> validationError = "Please enter a valid 10-digit mobile number."
             dateOfBirth.isBlank() -> validationError = "Please enter your date of birth (DD/MM/YYYY)."
             gender.isBlank() -> validationError = "Please select your gender."
-            address.isBlank() -> validationError = "Please enter your residential address."
+            occupation.isBlank() -> validationError = "Please enter your occupation or profession."
+            address.isBlank() -> validationError = "Please enter your full residential address."
+            pincodeDigits.length != 6 -> validationError = "Please enter a valid 6-digit pincode."
+            maritalStatus == "MARRIED" && spouseName.isBlank() ->
+              validationError = "Please enter your spouse's full name."
+            missingChildIndex != null ->
+              validationError = "Please enter Name, Gender, and Date of Birth for Child ${missingChildIndex + 1}."
+            !acceptedChurchDoctrine ->
+              validationError = "Please tick the Church Doctrine & Statement of Faith acceptance box."
+            !acceptedChurchDiscipline ->
+              validationError = "Please tick the Worship Fellowship & Church Discipline commitment box."
+            !committedToTitheOffering ->
+              validationError = "Please tick the Tithe & Offering commitment box."
             familySetupMode == "JOIN_EXISTING" && matchedJoinHead == null ->
               validationError = "Please search and select your Family Head, or switch to 'Individual / Later'."
             else -> {
@@ -863,6 +888,19 @@ fun NewBelieverRegistrationScreen(
                 joinTargetFamilyId = joinFamId,
                 joinTargetFamilyName = joinFamName,
                 joinRelationshipRole = joinRelationshipRole,
+                pincode = pincodeDigits,
+                occupation = occupation,
+                maritalStatus = maritalStatus,
+                weddingAnniversary = weddingAnniversary,
+                childrenCount = childrenCount,
+                children = children.take(childrenCount),
+                parentsPhone = parentsPhone,
+                holySpiritBaptized = holySpiritBaptized,
+                acceptedChurchDoctrine = acceptedChurchDoctrine,
+                acceptedChurchDiscipline = acceptedChurchDiscipline,
+                committedToTitheOffering = committedToTitheOffering,
+                committedToMonthlyDues = committedToMonthlyDues,
+                volunteeredGroups = volunteeredGroups,
                 onComplete = onRegistrationSubmitted
               )
             }
@@ -896,8 +934,6 @@ fun NewBelieverRegistrationScreen(
           )
         }
       }
-
-      Spacer(modifier = Modifier.height(8.dp))
 
       TextButton(
         onClick = { viewModel.signOut(context) },
