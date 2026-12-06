@@ -59,8 +59,9 @@ fun AppUpdateChecker(
   currentVersionCode: Int = BuildConfig.VERSION_CODE,
   currentVersionName: String = BuildConfig.VERSION_NAME
 ) {
-  val churchConfig by churchAdminRepository.observeChurchConfig(churchId)
-    .collectAsState(initial = ChurchConfig(churchId = churchId))
+  val churchConfig by remember(churchAdminRepository, churchId) {
+    churchAdminRepository.observeChurchConfig(churchId)
+  }.collectAsState(initial = ChurchConfig(churchId = churchId))
   var dismissedVersionCode by remember { mutableIntStateOf(-1) }
 
   val shouldShow = churchConfig.hasUpdateAvailable(currentVersionCode) &&

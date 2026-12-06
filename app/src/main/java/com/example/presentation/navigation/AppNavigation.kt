@@ -125,6 +125,19 @@ fun AppNavigation(
     }
   }
 
+  val activeChurchId = (authState as? AuthUiState.Authenticated)
+    ?.profile
+    ?.churchId
+    ?.takeIf { it.isNotBlank() }
+    ?: "church_main"
+
+  if (screenState != ScreenState.SPLASH) {
+    AppUpdateChecker(
+      churchAdminRepository = churchAdminRepository,
+      churchId = activeChurchId
+    )
+  }
+
   SmoothTabContent(
     targetState = screenState,
     label = "app_root_navigation",
@@ -212,10 +225,6 @@ fun AppNavigation(
                 prayerRepository = prayerRepository,
                 memberRepository = memberRepository,
                 churchAdminRepository = churchAdminRepository
-              )
-              AppUpdateChecker(
-                churchAdminRepository = churchAdminRepository,
-                churchId = profile.churchId.ifBlank { "church_main" }
               )
               when (profile.userRole) {
                 UserRole.BELIEVER -> {
