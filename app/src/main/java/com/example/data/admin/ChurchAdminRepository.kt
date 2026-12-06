@@ -39,30 +39,9 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
 
   private val _churchConfigFlow = MutableStateFlow(ChurchConfig())
 
-  private val defaultAccounts = mutableListOf(
-    UserProfile(
-      uid = "local_pastor_1",
-      phoneNumber = "+91 9876543210",
-      email = "stephen.paul@gracechurch.org",
-      displayName = "Rev. Dr. Stephen Paul",
-      role = UserRole.PASTOR.name,
-      churchId = "church_main",
-      accountStatus = AccountStatus.APPROVED.name,
-      membershipId = "GAG-P-2026-001"
-    ),
-    UserProfile(
-      uid = "local_member_1",
-      phoneNumber = "9876543210",
-      email = "david.thomas@example.com",
-      displayName = "David Thomas",
-      role = UserRole.BELIEVER.name,
-      churchId = "church_main",
-      accountStatus = AccountStatus.APPROVED.name,
-      membershipId = "GAG-2026-0001"
-    )
-  )
+  private val defaultAccounts = mutableListOf<UserProfile>()
 
-  private val _usersFlow = MutableStateFlow(defaultAccounts.toList())
+  private val _usersFlow = MutableStateFlow<List<UserProfile>>(emptyList())
   private val defaultLogs = mutableListOf<AuditLogEntry>()
   private val _auditLogsFlow = MutableStateFlow<List<AuditLogEntry>>(emptyList())
 
@@ -723,7 +702,20 @@ class ChurchAdminRepository(private val db: FirebaseFirestore) {
         }
       }
 
-      // 8. Delete the primary /users/{uid} record (must succeed)
+      // 8. Record deleted account tombstone so the user's cached session is forced to sign out immediately
+      runCatching {
+        db.collection("deletedAccounts").document(targetUid).set(
+          mapOf(
+            "uid" to targetUid,
+            "churchId" to cleanChurchId,
+            "deletedByUid" to (currentUid ?: ""),
+            "deletedByName" to actorName,
+            "deletedAt" to FieldValue.serverTimestamp()
+          )
+        ).await()
+      }
+
+      // 9. Delete the primary /users/{uid} record (must succeed)
       val userDocRef = db.collection("users").document(targetUid)
       try {
         userDocRef.delete().await()

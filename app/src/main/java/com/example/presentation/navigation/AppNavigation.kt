@@ -84,16 +84,19 @@ fun AppNavigation(
   LaunchedEffect(splashCompleted, authState, screenState) {
     when {
       screenState == ScreenState.SPLASH && splashCompleted -> {
-        screenState = when (authState) {
+        screenState = when (val currentAuth = authState) {
           is AuthUiState.Authenticated -> {
-            val profile = (authState as AuthUiState.Authenticated).profile
+            val profile = currentAuth.profile
             if (profile.userRole == UserRole.BELIEVER && !profile.profileCompleted) {
               ScreenState.REGISTRATION
             } else {
               ScreenState.MAIN_DASHBOARD
             }
           }
-          is AuthUiState.Unauthenticated, is AuthUiState.Error -> ScreenState.ONBOARDING
+          is AuthUiState.Unauthenticated -> {
+            if (!currentAuth.message.isNullOrBlank()) ScreenState.PHONE_LOGIN else ScreenState.ONBOARDING
+          }
+          is AuthUiState.Error -> ScreenState.PHONE_LOGIN
           else -> screenState
         }
       }

@@ -40,47 +40,11 @@ class FinanceRepository(private val db: FirebaseFirestore) {
   private val initialMonthKey = FinanceCalendar.currentMonthKey()
   private val initialMonthYm = FinanceCalendar.monthYmFromKey(initialMonthKey)
 
-  private val defaultSubscriptions = mutableListOf(
-    MonthlySubscription(
-      subscriptionId = "sub_fam_local_member_1_$initialMonthKey",
-      uid = "local_member_1",
-      familyId = "fam_local_member_1",
-      familyName = "David Thomas Family",
-      familyMemberCount = 3,
-      memberName = "David Thomas",
-      membershipId = "GAG-2026-0001",
-      monthKey = initialMonthKey,
-      monthYear = FinanceCalendar.monthYearFromKey(initialMonthKey),
-      amountDue = 500.0,
-      amountPaid = 500.0,
-      status = SubscriptionStatus.PAID,
-      dueDate = FinanceCalendar.dueDateForMonthKey(initialMonthKey),
-      paidDate = "05 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}",
-      paidByUid = "local_member_1",
-      paidByName = "David Thomas",
-      paymentMethod = PaymentMethod.UPI_ONLINE.name,
-      receiptNumber = "REC-SUB-$initialMonthYm-0001"
-    )
-  )
+  private val defaultSubscriptions = mutableListOf<MonthlySubscription>()
+  private val defaultOfferings = mutableListOf<OfferingTransaction>()
 
-  private val defaultOfferings = mutableListOf(
-    OfferingTransaction(
-      transactionId = "tx_1",
-      uid = "local_member_1",
-      donorName = "David Thomas",
-      membershipId = "GAG-2026-0001",
-      category = OfferingCategory.TITHE,
-      amount = 3500.0,
-      paymentMethod = PaymentMethod.UPI_ONLINE,
-      status = PaymentTransactionStatus.SUCCESS,
-      transactionDate = "05 ${SimpleDateFormat("MMM yyyy", Locale.ENGLISH).format(Date())}",
-      note = "Monthly Tithe",
-      receiptNumber = "REC-TITH-$initialMonthYm-0001"
-    )
-  )
-
-  private val _subscriptionsFlow = MutableStateFlow<List<MonthlySubscription>>(defaultSubscriptions.toList())
-  private val _offeringsFlow = MutableStateFlow<List<OfferingTransaction>>(defaultOfferings.toList())
+  private val _subscriptionsFlow = MutableStateFlow<List<MonthlySubscription>>(emptyList())
+  private val _offeringsFlow = MutableStateFlow<List<OfferingTransaction>>(emptyList())
 
   fun currentMonthKey(date: Date = Date()): String = FinanceCalendar.currentMonthKey(date)
 

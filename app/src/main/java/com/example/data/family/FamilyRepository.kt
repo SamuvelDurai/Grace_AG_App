@@ -29,42 +29,9 @@ class FamilyRepository(private val db: FirebaseFirestore) {
 
   private val auth: FirebaseAuth get() = FirebaseAuth.getInstance()
 
-  private val inMemoryFamilies = mutableListOf(
-    Family(
-      familyId = "fam_local_member_1",
-      churchId = "church_main",
-      familyName = "David Thomas Family",
-      headUid = "local_member_1",
-      headMemberId = "mem_1",
-      headName = "David Thomas",
-      headPhone = "9876543210",
-      address = "42, Cross Street, Chennai",
-      dependentMembers = listOf(
-        FamilyMemberEntry(
-          id = "dep_1",
-          name = "Rachel Thomas",
-          relationship = "Spouse",
-          gender = "Female",
-          baptismStatus = "BAPTIZED"
-        ),
-        FamilyMemberEntry(
-          id = "dep_2",
-          name = "Daniel Thomas",
-          relationship = "Son",
-          gender = "Male",
-          baptismStatus = "NOT_BAPTIZED"
-        )
-      ),
-      linkedMemberUids = listOf("local_member_1"),
-      sharedSubscriptionStatus = SubscriptionStatus.PAID,
-      lastSubscriptionId = "sub_fam_local_member_1_2026_11",
-      lastPaidByUid = "local_member_1",
-      lastPaidByName = "David Thomas",
-      monthlyDuesAmount = 500.0
-    )
-  )
+  private val inMemoryFamilies = mutableListOf<Family>()
 
-  private val _familiesFlow = MutableStateFlow<List<Family>>(inMemoryFamilies.toList())
+  private val _familiesFlow = MutableStateFlow<List<Family>>(emptyList())
 
   fun observeAllFamilies(churchId: String = "church_main"): Flow<List<Family>> {
     if (auth.currentUser == null) {

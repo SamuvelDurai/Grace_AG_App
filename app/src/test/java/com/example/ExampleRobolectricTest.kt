@@ -375,13 +375,20 @@ class ExampleRobolectricTest {
     assertEquals("Grace Cathedral", saved.name)
     assertEquals(650.0, repo.observeChurchConfig(localChurchId).first().monthlyDuesAmount, 0.01)
 
+    val created = repo.createPastorAccount(
+      displayName = "Test Member",
+      email = "test.member@example.com",
+      phone = "9876543210",
+      temporaryPassword = "Password123!",
+      actorName = "Super Admin"
+    ).getOrThrow()
     repo.updateUserRoleAndStatus(
-      uid = "local_member_1",
+      uid = created.uid,
       role = UserRole.PASTOR,
       status = AccountStatus.APPROVED,
       actorName = "Super Admin"
     ).getOrThrow()
-    val updatedUser = repo.observeManagedUsers().first().first { it.uid == "local_member_1" }
+    val updatedUser = repo.observeManagedUsers().first().first { it.uid == created.uid }
     assertEquals(UserRole.PASTOR, updatedUser.userRole)
 
     val logs = repo.observeAuditLogs().first()

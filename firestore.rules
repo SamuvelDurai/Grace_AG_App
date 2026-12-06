@@ -352,7 +352,18 @@ service cloud.firestore {
 
     // Pre-provisioned Pastor invites created by Super Admin
     match /pastorInvites/{inviteId} {
-      allow read: if isAuthenticated() && (
+      allow get: if isAuthenticated() && (
+        isSuperAdmin() ||
+        ('email' in request.auth.token &&
+         request.auth.token.email is string &&
+         (inviteId == 'email_' + request.auth.token.email.lower() ||
+          (resource != null && resource.data.emailLower == request.auth.token.email.lower()))) ||
+        ('phone_number' in request.auth.token &&
+         request.auth.token.phone_number is string &&
+         (inviteId == 'phone_' + request.auth.token.phone_number ||
+          (resource != null && resource.data.phoneNormalized == request.auth.token.phone_number)))
+      );
+      allow list: if isAuthenticated() && (
         isSuperAdmin() ||
         ('email' in request.auth.token &&
          request.auth.token.email is string &&
@@ -362,6 +373,23 @@ service cloud.firestore {
          resource.data.phoneNormalized == request.auth.token.phone_number)
       );
       allow create, update, delete: if isSuperAdmin();
+    }
+
+    // Tombstone records for accounts permanently deleted by Pastor or Super Admin.
+    // Ensures cached sessions for deleted accounts are forced to sign out and request a new sign-up.
+    match /deletedAccounts/{userId} {
+      allow get: if isOwner(userId) ||
+                    isSuperAdmin() ||
+                    (resource != null && isPastorOrAdmin(resource.data.churchId));
+      allow list: if isSuperAdmin();
+      allow create, update: if isAuthenticated() &&
+                               request.resource.data.uid == userId &&
+                               request.resource.data.churchId is string &&
+                               request.resource.data.churchId.size() > 0 &&
+                               (isSuperAdmin() || isPastorOrAdmin(request.resource.data.churchId));
+      allow delete: if isOwner(userId) ||
+                       isSuperAdmin() ||
+                       (resource != null && isPastorOrAdmin(resource.data.churchId));
     }
 
     // Believers collection
@@ -456,11 +484,16 @@ service cloud.firestore {
 
     // Membership applications
     match /membershipApplications/{applicationId} {
-      allow read: if (isAuthenticated() && resource.data.uid == request.auth.uid) ||
+      allow get: if (resource == null && isOwner(applicationId)) ||
+                    (isAuthenticated() && resource != null && resource.data.uid == request.auth.uid) ||
+                    (resource != null && isPastorOrAdmin(resource.data.churchId));
+      allow list: if (isAuthenticated() && resource.data.uid == request.auth.uid) ||
                      isPastorOrAdmin(resource.data.churchId);
       allow create: if isAuthenticated() && request.resource.data.uid == request.auth.uid;
       allow update: if isPastorOrAdmin(resource.data.churchId) ||
-                       (isOwner(resource.data.uid) && resource.data.status == 'PENDING');
+                       (isOwner(resource.data.uid) &&
+                        resource.data.status in ['PENDING', 'REJECTED'] &&
+                        request.resource.data.status == 'PENDING');
       allow delete: if isSuperAdmin() || isPastorOrAdmin(resource.data.churchId);
     }
 

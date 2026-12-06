@@ -209,6 +209,21 @@ class AuthRepository {
     return signInWithPhoneCredential(credential)
   }
 
+  fun signOutLocal() {
+    auth.signOut()
+  }
+
+  suspend fun deleteCurrentAuthUserQuietly() {
+    val user = auth.currentUser ?: return
+    withContext(NonCancellable) {
+      try {
+        user.delete().await()
+      } catch (e: Exception) {
+        Log.w("AuthRepository", "Could not delete FirebaseAuth user (likely needs recent login): ${e.message}")
+      }
+    }
+  }
+
   suspend fun signOut(credentialManager: CredentialManager) {
     withContext(NonCancellable) {
       try {

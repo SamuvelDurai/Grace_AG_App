@@ -26,22 +26,9 @@ class PrayerRepository(private val db: FirebaseFirestore) {
 
   private val auth: FirebaseAuth get() = FirebaseAuth.getInstance()
 
-  private val defaultPrayers = mutableListOf(
-    PrayerRequest(
-      requestId = "pr_1",
-      uid = "local_member_1",
-      requesterName = "David Thomas",
-      title = "Healing for Family Elder",
-      description = "Please uphold my grandmother who is currently undergoing treatment for heart ailment.",
-      privacy = PrayerPrivacy.PASTOR_ONLY,
-      status = PrayerStatus.PRAYED_FOR,
-      dateSubmitted = "11 Nov 2026",
-      pastoralNote = "Pastor Stephen prayed with the elder over phone. Praying for swift recovery.",
-      pastoralResponseDate = "12 Nov 2026"
-    )
-  )
+  private val defaultPrayers = mutableListOf<PrayerRequest>()
 
-  private val _prayersFlow = MutableStateFlow<List<PrayerRequest>>(defaultPrayers.toList())
+  private val _prayersFlow = MutableStateFlow<List<PrayerRequest>>(emptyList())
 
   fun observeAllPrayerRequests(churchId: String = "church_main"): Flow<List<PrayerRequest>> {
     if (auth.currentUser == null) {

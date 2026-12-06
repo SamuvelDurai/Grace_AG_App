@@ -61,6 +61,17 @@ class AuthViewModel(
   private var phoneResendToken: PhoneAuthProvider.ForceResendingToken? = null
   private var timerJob: Job? = null
 
+  private enum class LoginOrigin {
+    AUTO_RESTORE,
+    SIGN_IN,
+    SIGN_UP,
+    GOOGLE_OR_PHONE
+  }
+
+  private var pendingLoginOrigin: LoginOrigin = LoginOrigin.AUTO_RESTORE
+  private var profileWatchJob: Job? = null
+  private var inFlightProfileUid: String? = null
+
   init {
     restoreSavedSessionIfFirebaseAuthenticated()
     observeAuthState()
@@ -72,21 +83,25 @@ class AuthViewModel(
       sessionManager.clearSession()
       return
     }
-
-    val savedProfile = sessionManager.getSavedProfile()
-    if (savedProfile != null && savedProfile.uid == firebaseUser.uid) {
-      _uiState.value = AuthUiState.Authenticated(savedProfile)
-    }
+    // Wait for server-verified profile check in observeAuthState() before entering dashboard,
+    // so an admin-deleted account can never auto-login from stale local cache.
+    _uiState.value = AuthUiState.Loading
   }
 
   private fun observeAuthState() {
     viewModelScope.launch {
       authRepository.observeAuthState().collect { firebaseUser ->
         if (firebaseUser != null) {
-          loadUserProfile(firebaseUser)
+          val origin = pendingLoginOrigin
+          pendingLoginOrigin = LoginOrigin.AUTO_RESTORE
+          loadUserProfile(firebaseUser, origin)
         } else {
+          profileWatchJob?.cancel()
+          profileWatchJob = null
+          inFlightProfileUid = null
           sessionManager.clearSession()
-          _uiState.value = AuthUiState.Unauthenticated()
+          val existingMessage = authActionError.value
+          _uiState.value = AuthUiState.Unauthenticated(existingMessage)
         }
       }
     }
@@ -95,6 +110,45 @@ class AuthViewModel(
   private fun applyAuthenticatedProfile(profile: UserProfile) {
     sessionManager.saveSession(profile)
     _uiState.value = AuthUiState.Authenticated(profile)
+    startWatchingUserProfile(profile.uid)
+  }
+
+  private fun startWatchingUserProfile(uid: String) {
+    if (uid.isBlank()) return
+    profileWatchJob?.cancel()
+    profileWatchJob = viewModelScope.launch {
+      userRepository.observeUserProfileWithServerStatus(uid).collect { snap ->
+        if (authRepository.currentUser?.uid != uid) return@collect
+        if (snap.profile == null && !snap.isFromCache) {
+          forceSignOutDeletedAccount(
+            reason = "Your account was removed by the church admin. Please sign up to create a new account."
+          )
+        } else if (snap.profile != null) {
+          val currentProfile = (_uiState.value as? AuthUiState.Authenticated)?.profile
+          if (currentProfile != null && currentProfile.uid == uid && currentProfile != snap.profile) {
+            sessionManager.saveSession(snap.profile)
+            _uiState.value = AuthUiState.Authenticated(snap.profile)
+          }
+        }
+      }
+    }
+  }
+
+  private suspend fun forceSignOutDeletedAccount(reason: String) {
+    profileWatchJob?.cancel()
+    profileWatchJob = null
+    inFlightProfileUid = null
+    sessionManager.clearSession()
+    phoneNumber.value = ""
+    otpCode.value = ""
+    isOtpSent.value = false
+    phoneVerificationId = null
+    phoneResendToken = null
+    timerJob?.cancel()
+    authActionError.value = reason
+    _uiState.value = AuthUiState.Unauthenticated(reason)
+    authRepository.deleteCurrentAuthUserQuietly()
+    authRepository.signOutLocal()
   }
 
   fun clearAuthMessages() {
@@ -104,113 +158,165 @@ class AuthViewModel(
   }
 
   fun loadUserProfile(firebaseUser: FirebaseUser) {
+    loadUserProfile(firebaseUser, LoginOrigin.AUTO_RESTORE)
+  }
+
+  private fun loadUserProfile(firebaseUser: FirebaseUser, origin: LoginOrigin) {
+    if (inFlightProfileUid == firebaseUser.uid) return
+    inFlightProfileUid = firebaseUser.uid
     val existingAuth = (_uiState.value as? AuthUiState.Authenticated)?.profile
     if (existingAuth == null) {
       _uiState.value = AuthUiState.Loading
     }
     viewModelScope.launch {
-      val fetched = userRepository.getUserProfile(firebaseUser.uid)
-      val email = firebaseUser.email ?: ""
-      val displayName = firebaseUser.displayName ?: ""
-      val phone = firebaseUser.phoneNumber ?: phoneNumber.value
-      val isBootstrapOwner = OWNER_EMAILS.any { it.equals(email, ignoreCase = true) }
+      try {
+        val fetchResult = userRepository.getUserProfileFromServer(firebaseUser.uid)
+        val fetched = fetchResult.profile
+        val confirmedFromServer = fetchResult.confirmedFromServer
+        val isDeletedTombstone = userRepository.isAccountDeleted(firebaseUser.uid)
+        val email = firebaseUser.email ?: ""
+        val displayName = firebaseUser.displayName ?: ""
+        val phone = firebaseUser.phoneNumber ?: phoneNumber.value
+        val isBootstrapOwner = OWNER_EMAILS.any { it.equals(email, ignoreCase = true) }
 
-      val resolvedProfile = if (fetched != null) {
-        when {
-          isBootstrapOwner &&
-            (fetched.userRole != UserRole.SUPER_ADMIN || fetched.status != AccountStatus.APPROVED || !fetched.profileCompleted) -> {
-            val upgraded = fetched.copy(
-              role = UserRole.SUPER_ADMIN.name,
-              accountStatus = AccountStatus.APPROVED.name,
-              displayName = fetched.displayName.ifBlank { displayName.ifBlank { "Church Admin" } },
-              email = fetched.email.ifBlank { email },
-              profileCompleted = true
+        // If this account was deleted by an Admin/Pastor (tombstone present or server confirmed /users/{uid} missing),
+        // stay logged out and require a fresh Sign Up instead of auto-logging in or silently recreating the profile.
+        if (fetched == null && isDeletedTombstone && origin != LoginOrigin.SIGN_UP && !isBootstrapOwner) {
+          forceSignOutDeletedAccount(
+            reason = "Your account was deleted by the church admin. Please tap Sign Up to create a new account."
+          )
+          return@launch
+        }
+        if (fetched == null && confirmedFromServer && (origin == LoginOrigin.AUTO_RESTORE || origin == LoginOrigin.SIGN_IN) && !isBootstrapOwner) {
+          val pastorInviteCheck = userRepository.findMatchingPastorInvite(email, phone)
+          val adminClaimedCheck = userRepository.isChurchAdminClaimed()
+          if (pastorInviteCheck == null && adminClaimedCheck) {
+            forceSignOutDeletedAccount(
+              reason = if (origin == LoginOrigin.SIGN_IN) {
+                "No active account found for this login. Your account may have been removed — please tap Sign Up to register."
+              } else {
+                "Your account was removed by the church admin. Please sign up to create a new account."
+              }
             )
-            userRepository.updateUserProfile(upgraded)
-            userRepository.seedDefaultChurchInfo(adminUid = firebaseUser.uid, adminEmail = email)
-            upgraded
+            return@launch
           }
-          fetched.userRole == UserRole.BELIEVER -> {
-            val invite = userRepository.findMatchingPastorInvite(email, phone)
-            if (invite != null) {
-              val promoted = fetched.copy(
-                role = UserRole.PASTOR.name,
+        }
+        if (fetched == null && !confirmedFromServer && origin == LoginOrigin.AUTO_RESTORE) {
+          val savedProfile = sessionManager.getSavedProfile()
+          if (savedProfile != null && savedProfile.uid == firebaseUser.uid && !isDeletedTombstone) {
+            applyAuthenticatedProfile(savedProfile)
+            return@launch
+          }
+        }
+
+        val resolvedProfile = if (fetched != null) {
+          when {
+            isBootstrapOwner &&
+              (fetched.userRole != UserRole.SUPER_ADMIN || fetched.status != AccountStatus.APPROVED || !fetched.profileCompleted) -> {
+              val upgraded = fetched.copy(
+                role = UserRole.SUPER_ADMIN.name,
                 accountStatus = AccountStatus.APPROVED.name,
-                displayName = fetched.displayName.ifBlank { (invite["displayName"] as? String) ?: displayName.ifBlank { "Pastor" } },
-                phoneNumber = fetched.phoneNumber.ifBlank { (invite["phoneNormalized"] as? String) ?: phone },
+                displayName = fetched.displayName.ifBlank { displayName.ifBlank { "Church Admin" } },
                 email = fetched.email.ifBlank { email },
-                membershipId = fetched.membershipId.ifBlank {
-                  (invite["membershipId"] as? String)?.takeIf { it.isNotBlank() }
-                    ?: userRepository.allocatePastorId(fetched.churchId.ifBlank { "church_main" })
-                },
                 profileCompleted = true
               )
-              userRepository.updateUserProfile(promoted)
-              promoted
-            } else if (!fetched.profileCompleted &&
-              (fetched.status == AccountStatus.APPROVED || userRepository.hasMembershipApplication(firebaseUser.uid))
-            ) {
+              userRepository.updateUserProfile(upgraded)
+              userRepository.seedDefaultChurchInfo(adminUid = firebaseUser.uid, adminEmail = email)
+              upgraded
+            }
+            fetched.userRole == UserRole.BELIEVER -> {
+              val invite = userRepository.findMatchingPastorInvite(email, phone)
+              if (invite != null) {
+                val promoted = fetched.copy(
+                  role = UserRole.PASTOR.name,
+                  accountStatus = AccountStatus.APPROVED.name,
+                  displayName = fetched.displayName.ifBlank { (invite["displayName"] as? String) ?: displayName.ifBlank { "Pastor" } },
+                  phoneNumber = fetched.phoneNumber.ifBlank { (invite["phoneNormalized"] as? String) ?: phone },
+                  email = fetched.email.ifBlank { email },
+                  membershipId = fetched.membershipId.ifBlank {
+                    (invite["membershipId"] as? String)?.takeIf { it.isNotBlank() }
+                      ?: userRepository.allocatePastorId(fetched.churchId.ifBlank { "church_main" })
+                  },
+                  profileCompleted = true
+                )
+                userRepository.updateUserProfile(promoted)
+                promoted
+              } else if (!fetched.profileCompleted &&
+                (fetched.status == AccountStatus.APPROVED || userRepository.hasMembershipApplication(firebaseUser.uid))
+              ) {
+                val synced = fetched.copy(profileCompleted = true)
+                userRepository.updateUserProfile(synced)
+                synced
+              } else {
+                fetched
+              }
+            }
+            !fetched.profileCompleted && (fetched.userRole == UserRole.PASTOR || fetched.userRole == UserRole.SUPER_ADMIN) -> {
               val synced = fetched.copy(profileCompleted = true)
               userRepository.updateUserProfile(synced)
               synced
-            } else {
-              fetched
             }
+            else -> fetched
           }
-          !fetched.profileCompleted && (fetched.userRole == UserRole.PASTOR || fetched.userRole == UserRole.SUPER_ADMIN) -> {
-            val synced = fetched.copy(profileCompleted = true)
-            userRepository.updateUserProfile(synced)
-            synced
+        } else {
+          if (isDeletedTombstone && origin == LoginOrigin.SIGN_UP) {
+            userRepository.clearDeletedAccountTombstone(firebaseUser.uid)
           }
-          else -> fetched
-        }
-      } else {
-        val pastorInvite = userRepository.findMatchingPastorInvite(email, phone)
-        val adminClaimed = userRepository.isChurchAdminClaimed()
-        val isInitialAdmin = isBootstrapOwner || (pastorInvite == null && !adminClaimed)
+          val pastorInvite = userRepository.findMatchingPastorInvite(email, phone)
+          val adminClaimed = userRepository.isChurchAdminClaimed()
+          val isInitialAdmin = isBootstrapOwner || (pastorInvite == null && !adminClaimed)
 
-        val (initialRole, initialStatus, initialCompleted) = when {
-          isInitialAdmin -> Triple(UserRole.SUPER_ADMIN, AccountStatus.APPROVED, true)
-          pastorInvite != null -> Triple(UserRole.PASTOR, AccountStatus.APPROVED, true)
-          else -> Triple(UserRole.BELIEVER, AccountStatus.PENDING, false)
-        }
+          val (initialRole, initialStatus, initialCompleted) = when {
+            isInitialAdmin -> Triple(UserRole.SUPER_ADMIN, AccountStatus.APPROVED, true)
+            pastorInvite != null -> Triple(UserRole.PASTOR, AccountStatus.APPROVED, true)
+            else -> Triple(UserRole.BELIEVER, AccountStatus.PENDING, false)
+          }
 
-        val resolvedName = when {
-          pastorInvite != null -> (pastorInvite["displayName"] as? String)?.ifBlank { displayName } ?: displayName.ifBlank { "Pastor" }
-          isInitialAdmin -> displayName.ifBlank { "Church Admin" }
-          else -> displayName
-        }
+          val resolvedName = when {
+            pastorInvite != null -> (pastorInvite["displayName"] as? String)?.ifBlank { displayName } ?: displayName.ifBlank { "Pastor" }
+            isInitialAdmin -> displayName.ifBlank { "Church Admin" }
+            else -> displayName
+          }
 
-        val resolvedMembershipId = when {
-          isInitialAdmin -> ChurchIdGenerator.adminId()
-          pastorInvite != null -> (pastorInvite["membershipId"] as? String)?.takeIf { it.isNotBlank() }
-            ?: userRepository.allocatePastorId("church_main")
-          else -> ""
-        }
+          val resolvedMembershipId = when {
+            isInitialAdmin -> ChurchIdGenerator.adminId()
+            pastorInvite != null -> (pastorInvite["membershipId"] as? String)?.takeIf { it.isNotBlank() }
+              ?: userRepository.allocatePastorId("church_main")
+            else -> ""
+          }
 
-        val newProfile = UserProfile(
-          uid = firebaseUser.uid,
-          displayName = resolvedName,
-          email = email,
-          phoneNumber = (pastorInvite?.get("phoneNormalized") as? String)?.ifBlank { phone } ?: phone,
-          role = initialRole.name,
-          churchId = "church_main",
-          accountStatus = initialStatus.name,
-          membershipId = resolvedMembershipId,
-          photoUrl = firebaseUser.photoUrl?.toString().orEmpty(),
-          profileCompleted = initialCompleted
-        )
-        userRepository.createUserProfile(newProfile)
-        if (isInitialAdmin) {
-          userRepository.seedDefaultChurchInfo(
-            adminUid = firebaseUser.uid,
-            adminEmail = email
+          val newProfile = UserProfile(
+            uid = firebaseUser.uid,
+            displayName = resolvedName,
+            email = email,
+            phoneNumber = (pastorInvite?.get("phoneNormalized") as? String)?.ifBlank { phone } ?: phone,
+            role = initialRole.name,
+            churchId = "church_main",
+            accountStatus = initialStatus.name,
+            membershipId = resolvedMembershipId,
+            photoUrl = firebaseUser.photoUrl?.toString().orEmpty(),
+            profileCompleted = initialCompleted
           )
+          val createResult = userRepository.createUserProfile(newProfile)
+          if (createResult.isSuccess && isInitialAdmin) {
+            userRepository.seedDefaultChurchInfo(
+              adminUid = firebaseUser.uid,
+              adminEmail = email
+            )
+          }
+          if (createResult.isFailure) {
+            userRepository.getUserProfile(firebaseUser.uid) ?: newProfile
+          } else {
+            newProfile
+          }
         }
-        newProfile
-      }
 
-      applyAuthenticatedProfile(resolvedProfile)
+        applyAuthenticatedProfile(resolvedProfile)
+      } finally {
+        if (inFlightProfileUid == firebaseUser.uid) {
+          inFlightProfileUid = null
+        }
+      }
     }
   }
 
@@ -226,12 +332,14 @@ class AuthViewModel(
     }
     clearAuthMessages()
     isEmailLoading.value = true
+    pendingLoginOrigin = LoginOrigin.SIGN_IN
     viewModelScope.launch {
       val result = authRepository.signInWithEmail(cleanEmail, password)
       isEmailLoading.value = false
       result.onSuccess { user ->
-        loadUserProfile(user)
+        loadUserProfile(user, LoginOrigin.SIGN_IN)
       }.onFailure { e ->
+        pendingLoginOrigin = LoginOrigin.AUTO_RESTORE
         authActionError.value = e.toFriendlyMessage("Invalid email or password. Please check your credentials.")
       }
     }
@@ -253,12 +361,29 @@ class AuthViewModel(
     }
     clearAuthMessages()
     isEmailLoading.value = true
+    pendingLoginOrigin = LoginOrigin.SIGN_UP
     viewModelScope.launch {
       val result = authRepository.signUpWithEmail(cleanEmail, password)
       isEmailLoading.value = false
       result.onSuccess { user ->
-        loadUserProfile(user)
+        loadUserProfile(user, LoginOrigin.SIGN_UP)
       }.onFailure { e ->
+        if (e is com.google.firebase.auth.FirebaseAuthUserCollisionException) {
+          // If this email belonged to an admin-deleted account whose Auth record wasn't removed yet,
+          // let them re-register cleanly after verifying their password and confirming /deletedAccounts/{uid}.
+          val signInAttempt = authRepository.signInWithEmail(cleanEmail, password)
+          val existingUser = signInAttempt.getOrNull()
+          if (existingUser != null) {
+            val isDeleted = userRepository.isAccountDeleted(existingUser.uid)
+            val existingProfile = userRepository.getUserProfileFromServer(existingUser.uid).profile
+            if (isDeleted && existingProfile == null) {
+              loadUserProfile(existingUser, LoginOrigin.SIGN_UP)
+              return@launch
+            }
+            authRepository.signOutLocal()
+          }
+        }
+        pendingLoginOrigin = LoginOrigin.AUTO_RESTORE
         authActionError.value = e.toFriendlyMessage("Unable to create account with this email.")
       }
     }
@@ -286,12 +411,14 @@ class AuthViewModel(
   fun signInWithGoogle(activity: Activity) {
     clearAuthMessages()
     _uiState.value = AuthUiState.Loading
+    pendingLoginOrigin = LoginOrigin.GOOGLE_OR_PHONE
     val credentialManager = CredentialManager.create(activity)
     viewModelScope.launch {
       val result = authRepository.signInWithGoogle(activity, credentialManager)
       result.onSuccess { user ->
-        loadUserProfile(user)
+        loadUserProfile(user, LoginOrigin.GOOGLE_OR_PHONE)
       }.onFailure { e ->
+        pendingLoginOrigin = LoginOrigin.AUTO_RESTORE
         val errMsg = e.toFriendlyMessage("Google Sign-In could not be completed. Please try again.")
         authActionError.value = errMsg
         _uiState.value = AuthUiState.Unauthenticated(errMsg)
@@ -324,12 +451,14 @@ class AuthViewModel(
       activity = activity,
       resendToken = phoneResendToken,
       onVerificationCompleted = { credential ->
+        pendingLoginOrigin = LoginOrigin.GOOGLE_OR_PHONE
         viewModelScope.launch {
           val result = authRepository.signInWithPhoneCredential(credential)
           isPhoneLoading.value = false
           result.onSuccess { user ->
-            loadUserProfile(user)
+            loadUserProfile(user, LoginOrigin.GOOGLE_OR_PHONE)
           }.onFailure { e ->
+            pendingLoginOrigin = LoginOrigin.AUTO_RESTORE
             phoneError.value = e.toFriendlyMessage("Phone verification failed. Please try again.")
           }
         }
@@ -376,13 +505,15 @@ class AuthViewModel(
     }
 
     isPhoneLoading.value = true
+    pendingLoginOrigin = LoginOrigin.GOOGLE_OR_PHONE
     viewModelScope.launch {
       val result = authRepository.signInWithPhoneOtpCode(verificationId, code)
       isPhoneLoading.value = false
       result.onSuccess { user ->
-        loadUserProfile(user)
+        loadUserProfile(user, LoginOrigin.GOOGLE_OR_PHONE)
         onSuccess()
       }.onFailure { e ->
+        pendingLoginOrigin = LoginOrigin.AUTO_RESTORE
         onError(e.toFriendlyMessage("Invalid verification code. Please check and try again."))
       }
     }
@@ -540,6 +671,8 @@ class AuthViewModel(
       try {
         val membershipId = current?.membershipId?.ifBlank { null }
           ?: memberRepository.allocateMembershipId(churchId)
+        val isJoiningExisting = effectiveMode == "JOIN_EXISTING" && resolvedFamilyId.isNotBlank()
+        val initialUserFamilyId = if (isJoiningExisting) current?.familyId.orEmpty() else resolvedFamilyId
         val updatedProfile = UserProfile(
           uid = firebaseUser.uid,
           displayName = fullName.trim(),
@@ -549,7 +682,7 @@ class AuthViewModel(
           role = current?.role ?: UserRole.BELIEVER.name,
           accountStatus = current?.accountStatus ?: AccountStatus.PENDING.name,
           membershipId = membershipId,
-          familyId = resolvedFamilyId,
+          familyId = initialUserFamilyId,
           photoUrl = resolvedPhotoUrl,
           profileCompleted = true
         )
@@ -613,9 +746,9 @@ class AuthViewModel(
           spouseName = cleanSpouse,
           childrenCount = effectiveChildrenCount,
           children = cleanChildren,
-          familyId = resolvedFamilyId,
-          familyName = resolvedFamilyName,
-          familyRole = resolvedFamilyRole,
+          familyId = if (isJoiningExisting) "" else resolvedFamilyId,
+          familyName = if (isJoiningExisting) "" else resolvedFamilyName,
+          familyRole = if (isJoiningExisting) "INDIVIDUAL" else resolvedFamilyRole,
           familyMembers = effectiveDependents,
           churchJoiningDate = "Today",
           membershipStatus = if (updatedProfile.status == AccountStatus.APPROVED) "ACTIVE" else "PENDING",
@@ -634,15 +767,21 @@ class AuthViewModel(
         )
         memberRepository.saveMemberProfile(memberRecord).getOrThrow()
 
-        if (effectiveMode == "JOIN_EXISTING" && resolvedFamilyId.isNotBlank()) {
+        var finalProfile = updatedProfile
+        if (isJoiningExisting) {
           memberRepository.familyRepository.joinExistingFamily(
             targetFamilyId = resolvedFamilyId,
-            joiningMember = memberRecord,
+            joiningMember = memberRecord.copy(
+              familyId = resolvedFamilyId,
+              familyName = resolvedFamilyName,
+              familyRole = resolvedFamilyRole
+            ),
             relationshipRole = joinRelationshipRole
-          )
+          ).getOrThrow()
+          finalProfile = updatedProfile.copy(familyId = resolvedFamilyId)
         }
 
-        applyAuthenticatedProfile(updatedProfile)
+        applyAuthenticatedProfile(finalProfile)
         isSubmittingRegistration.value = false
         onComplete()
       } catch (e: Exception) {
@@ -723,6 +862,10 @@ class AuthViewModel(
 
   fun signOut(context: Context) {
     val credentialManager = CredentialManager.create(context)
+    profileWatchJob?.cancel()
+    profileWatchJob = null
+    inFlightProfileUid = null
+    pendingLoginOrigin = LoginOrigin.AUTO_RESTORE
     sessionManager.clearSession()
     phoneNumber.value = ""
     otpCode.value = ""

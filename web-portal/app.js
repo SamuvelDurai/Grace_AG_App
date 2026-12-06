@@ -215,7 +215,28 @@ async function recordAuditLog(action) {
   }
 }
 
-async function resolveOrClaimPortalProfile(firebaseUser) {
+let pendingSignupDisplayName = "";
+let explicitWebAuthAction = null; // "signup" | "signin" | "google" | null (page-load auto-restore)
+
+async function forceLogoutDeletedWebAccount(firebaseUser, message) {
+  clearListeners();
+  state.currentUserProfile = null;
+  state.believerMember = null;
+  state.believerFamily = null;
+  try {
+    if (firebaseUser) await firebaseUser.delete();
+  } catch {
+    // Requires recent login; signOut below still forces full logout
+  }
+  try {
+    await signOut(auth);
+  } catch {
+    // ignore
+  }
+  showAuthError(message || "Your account was removed by the church admin. Please sign up to create a new account.");
+}
+
+async function resolveOrClaimPortalProfile(firebaseUser, actionOrigin = null) {
   const userRef = doc(db, "users", firebaseUser.uid);
   const snap = await getDoc(userRef);
   const emailLower = (firebaseUser.email || "").trim().toLowerCase();
@@ -234,17 +255,40 @@ async function resolveOrClaimPortalProfile(firebaseUser) {
       return { ...data, role: "SUPER_ADMIN", accountStatus: "APPROVED" };
     }
     if (emailLower) {
-      const inviteSnap = await getDoc(doc(db, "pastorInvites", `email_${emailLower}`));
-      if (inviteSnap.exists()) {
-        await updateDoc(userRef, {
-          role: "PASTOR",
-          accountStatus: "APPROVED",
-          updatedAt: serverTimestamp()
-        });
-        return { ...data, role: "PASTOR", accountStatus: "APPROVED" };
+      try {
+        const inviteSnap = await getDoc(doc(db, "pastorInvites", `email_${emailLower}`));
+        if (inviteSnap.exists()) {
+          await updateDoc(userRef, {
+            role: "PASTOR",
+            accountStatus: "APPROVED",
+            updatedAt: serverTimestamp()
+          });
+          return { ...data, role: "PASTOR", accountStatus: "APPROVED" };
+        }
+      } catch (inviteErr) {
+        console.warn("Pastor invite check skipped:", inviteErr?.code || inviteErr?.message || inviteErr);
       }
     }
     return data;
+  }
+
+  // No /users/{uid} doc exists: check if this account was permanently deleted by Admin/Pastor
+  let isDeletedTombstone = false;
+  try {
+    const deletedSnap = await getDoc(doc(db, "deletedAccounts", firebaseUser.uid));
+    isDeletedTombstone = deletedSnap.exists();
+  } catch {
+    isDeletedTombstone = false;
+  }
+
+  if (emailLower !== BOOTSTRAP_SUPER_ADMIN_EMAIL) {
+    if (isDeletedTombstone && actionOrigin !== "signup") {
+      await forceLogoutDeletedWebAccount(
+        firebaseUser,
+        "Your account was deleted by the church admin. Please tap Create Account to sign up again."
+      );
+      return null;
+    }
   }
 
   // No user document yet: allow bootstrap Super Admin or matching Pastor invite
@@ -267,32 +311,60 @@ async function resolveOrClaimPortalProfile(firebaseUser) {
   }
 
   if (emailLower) {
-    const inviteSnap = await getDoc(doc(db, "pastorInvites", `email_${emailLower}`));
-    if (inviteSnap.exists()) {
-      const inv = inviteSnap.data();
-      const payload = {
-        uid: firebaseUser.uid,
-        displayName: inv.displayName || firebaseUser.displayName || "Pastor",
-        email: firebaseUser.email || inv.email || "",
-        phoneNumber: inv.phoneNormalized || firebaseUser.phoneNumber || "",
-        role: "PASTOR",
-        churchId: inv.churchId || DEFAULT_CHURCH_ID,
-        accountStatus: "APPROVED",
-        membershipId: inv.membershipId || "",
-        photoUrl: firebaseUser.photoURL || "",
-        profileCompleted: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      };
-      await setDoc(userRef, payload);
-      return payload;
+    try {
+      const inviteSnap = await getDoc(doc(db, "pastorInvites", `email_${emailLower}`));
+      if (inviteSnap.exists()) {
+        const inv = inviteSnap.data();
+        const payload = {
+          uid: firebaseUser.uid,
+          displayName: inv.displayName || firebaseUser.displayName || "Pastor",
+          email: firebaseUser.email || inv.email || "",
+          phoneNumber: inv.phoneNormalized || firebaseUser.phoneNumber || "",
+          role: "PASTOR",
+          churchId: inv.churchId || DEFAULT_CHURCH_ID,
+          accountStatus: "APPROVED",
+          membershipId: inv.membershipId || "",
+          photoUrl: firebaseUser.photoURL || "",
+          profileCompleted: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        };
+        await setDoc(userRef, payload);
+        return payload;
+      }
+    } catch (inviteErr) {
+      console.warn("Pastor invite check skipped during sign-up:", inviteErr?.code || inviteErr?.message || inviteErr);
+    }
+  }
+
+  // Never auto-recreate a missing /users/{uid} on page-load restore or explicit Sign In!
+  if (actionOrigin !== "signup" && actionOrigin !== "google") {
+    await forceLogoutDeletedWebAccount(
+      firebaseUser,
+      actionOrigin === "signin"
+        ? "No active account found for this login. If your account was removed, please tap Create Account to sign up."
+        : "Your account was removed by the church admin. Please tap Create Account to sign up again."
+    );
+    return null;
+  }
+
+  if (isDeletedTombstone && actionOrigin === "signup") {
+    try {
+      await deleteDoc(doc(db, "deletedAccounts", firebaseUser.uid));
+    } catch {
+      // best effort
     }
   }
 
   // New Believer sign-up on iPhone / Web: create initial BELIEVER/PENDING profile cleanly
+  const initialName =
+    pendingSignupDisplayName ||
+    firebaseUser.displayName ||
+    (firebaseUser.email ? firebaseUser.email.split("@")[0] : "New Believer");
+  pendingSignupDisplayName = "";
   const believerPayload = {
     uid: firebaseUser.uid,
-    displayName: firebaseUser.displayName || (firebaseUser.email ? firebaseUser.email.split("@")[0] : "New Believer"),
+    displayName: initialName,
     email: firebaseUser.email || "",
     phoneNumber: firebaseUser.phoneNumber || "",
     role: "BELIEVER",
@@ -335,9 +407,15 @@ function subscribeBelieverData() {
     unsubscribers.push(unsub);
   };
 
-  // Watch own user doc live so Pastor approval immediately unlocks the dashboard!
+  // Watch own user doc live so Pastor approval unlocks dashboard AND admin deletion signs out immediately!
   watch(doc(db, "users", uid), (snap) => {
-    if (!snap.exists()) return;
+    if (!snap.exists()) {
+      forceLogoutDeletedWebAccount(
+        auth.currentUser,
+        "Your account was deleted by the church admin. Please tap Create Account to sign up again."
+      );
+      return;
+    }
     const prevStatus = state.currentUserProfile?.accountStatus;
     const prevRole = state.currentUserProfile?.role;
     const updated = { uid, ...snap.data() };
@@ -477,6 +555,18 @@ function subscribeChurchData() {
     );
     unsubscribers.push(unsub);
   };
+
+  const selfUid = auth.currentUser?.uid;
+  if (selfUid) {
+    watch(doc(db, "users", selfUid), (snap) => {
+      if (!snap.exists()) {
+        forceLogoutDeletedWebAccount(
+          auth.currentUser,
+          "Your account was removed by the church admin. Please sign up to create a new account."
+        );
+      }
+    }, "staffSelfUser");
+  }
 
   watch(doc(db, "churches", churchId), (snap) => {
     if (snap.exists()) {
@@ -838,42 +928,46 @@ const actions = {
       if (resolvedPhoto) userUpdate.photoUrl = resolvedPhoto;
       await updateDoc(doc(db, "users", uid), userUpdate);
 
-      const parsedDob = parseFlexibleMonthDay(dateOfBirth);
-      if (parsedDob) {
-        await setDoc(doc(db, "churchCelebrations", `bday_${uid}`), {
-          celebrationId: `bday_${uid}`,
-          churchId,
-          memberUid: uid,
-          memberName: cleanName,
-          profilePhotoUrl: resolvedPhoto,
-          type: "BIRTHDAY",
-          monthDay: parsedDob.monthDay,
-          displayDate: parsedDob.displayDate,
-          wishCount: 0,
-          wishedByUids: [],
-          recentWishes: [],
-          updatedAt: serverTimestamp()
-        }, { merge: true });
-      }
-
-      if (cleanMarital === "MARRIED" && cleanAnniversary) {
-        const parsedAnniv = parseFlexibleMonthDay(cleanAnniversary);
-        if (parsedAnniv) {
-          await setDoc(doc(db, "churchCelebrations", `anniv_${uid}`), {
-            celebrationId: `anniv_${uid}`,
+      try {
+        const parsedDob = parseFlexibleMonthDay(dateOfBirth);
+        if (parsedDob) {
+          await setDoc(doc(db, "churchCelebrations", `bday_${uid}`), {
+            celebrationId: `bday_${uid}`,
             churchId,
             memberUid: uid,
-            memberName: cleanSpouse ? `${cleanName} & ${cleanSpouse}` : cleanName,
+            memberName: cleanName,
             profilePhotoUrl: resolvedPhoto,
-            type: "WEDDING_ANNIVERSARY",
-            monthDay: parsedAnniv.monthDay,
-            displayDate: parsedAnniv.displayDate,
+            type: "BIRTHDAY",
+            monthDay: parsedDob.monthDay,
+            displayDate: parsedDob.displayDate,
             wishCount: 0,
             wishedByUids: [],
             recentWishes: [],
             updatedAt: serverTimestamp()
           }, { merge: true });
         }
+
+        if (cleanMarital === "MARRIED" && cleanAnniversary) {
+          const parsedAnniv = parseFlexibleMonthDay(cleanAnniversary);
+          if (parsedAnniv) {
+            await setDoc(doc(db, "churchCelebrations", `anniv_${uid}`), {
+              celebrationId: `anniv_${uid}`,
+              churchId,
+              memberUid: uid,
+              memberName: cleanSpouse ? `${cleanName} & ${cleanSpouse}` : cleanName,
+              profilePhotoUrl: resolvedPhoto,
+              type: "WEDDING_ANNIVERSARY",
+              monthDay: parsedAnniv.monthDay,
+              displayDate: parsedAnniv.displayDate,
+              wishCount: 0,
+              wishedByUids: [],
+              recentWishes: [],
+              updatedAt: serverTimestamp()
+            }, { merge: true });
+          }
+        }
+      } catch (celErr) {
+        console.warn("Celebration sync skipped:", celErr?.code || celErr?.message || celErr);
       }
 
       state.currentUserProfile = {
@@ -1523,7 +1617,20 @@ const actions = {
         if (phone) await safeDelete(doc(db, "pastorInvites", `phone_${phone}`));
       }
 
-      // 8. Primary user document deletion (authoritative)
+      // 8. Record deleted account tombstone so the user's cached session is forced to sign out immediately
+      try {
+        await setDoc(doc(db, "deletedAccounts", uid), {
+          uid,
+          churchId: state.churchId,
+          deletedByUid: actorUid || "",
+          deletedByName: state.currentUserProfile?.displayName || "Admin",
+          deletedAt: serverTimestamp()
+        });
+      } catch {
+        // best-effort tombstone
+      }
+
+      // 9. Primary user document deletion (authoritative)
       await deleteDoc(doc(db, "users", uid));
 
       await recordAuditLog(
@@ -2779,18 +2886,22 @@ function bindShellControls() {
         await signInWithRedirect(auth, googleProvider);
         return;
       }
+      explicitWebAuthAction = "google";
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code = String(err?.code || "");
       if (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment") {
         try {
+          explicitWebAuthAction = "google";
           await signInWithRedirect(auth, googleProvider);
           return;
         } catch (redirErr) {
+          explicitWebAuthAction = null;
           showAuthError(friendlyErrorMessage(redirErr, "Google Sign-In could not be completed. Please try again."));
           return;
         }
       }
+      explicitWebAuthAction = null;
       showAuthError(friendlyErrorMessage(err, "Google Sign-In could not be completed. Please try again."));
     }
   });
@@ -2803,14 +2914,46 @@ function bindShellControls() {
     try {
       if (state.ui.authMode === "signup") {
         const fullName = document.getElementById("login-fullname")?.value.trim() || "";
-        const cred = await createUserWithEmailAndPassword(auth, email, password);
-        if (fullName && cred.user) {
-          await updateProfile(cred.user, { displayName: fullName });
+        pendingSignupDisplayName = fullName;
+        explicitWebAuthAction = "signup";
+        try {
+          const cred = await createUserWithEmailAndPassword(auth, email, password);
+          if (fullName && cred.user) {
+            await updateProfile(cred.user, { displayName: fullName });
+          }
+        } catch (signupErr) {
+          if (String(signupErr?.code || "") === "auth/email-already-in-use") {
+            // Check if this email belonged to an admin-deleted account so they can re-register cleanly
+            try {
+              const cred = await signInWithEmailAndPassword(auth, email, password);
+              const existingUid = cred.user?.uid;
+              if (existingUid) {
+                const [uSnap, dSnap] = await Promise.all([
+                  getDoc(doc(db, "users", existingUid)),
+                  getDoc(doc(db, "deletedAccounts", existingUid))
+                ]);
+                if (!uSnap.exists() && dSnap.exists()) {
+                  if (fullName && cred.user) {
+                    await updateProfile(cred.user, { displayName: fullName }).catch(() => {});
+                  }
+                  return;
+                }
+              }
+              await signOut(auth);
+            } catch {
+              // Fall through to normal email-already-in-use message
+            }
+          }
+          explicitWebAuthAction = null;
+          throw signupErr;
         }
       } else {
+        pendingSignupDisplayName = "";
+        explicitWebAuthAction = "signin";
         await signInWithEmailAndPassword(auth, email, password);
       }
     } catch (err) {
+      explicitWebAuthAction = null;
       showAuthError(
         friendlyErrorMessage(
           err,
@@ -2848,9 +2991,13 @@ function boot() {
   }
 
   // Handle iOS Safari Google redirect result if returning from redirect sign-in
-  getRedirectResult(auth).catch((err) => {
-    if (err) showAuthError(friendlyErrorMessage(err, "Google Sign-In could not be completed."));
-  });
+  getRedirectResult(auth)
+    .then((res) => {
+      if (res?.user) explicitWebAuthAction = "google";
+    })
+    .catch((err) => {
+      if (err) showAuthError(friendlyErrorMessage(err, "Google Sign-In could not be completed."));
+    });
 
   // Pre-load public church branding (name & logo) for the sign-in screen
   getDoc(doc(db, "churches", DEFAULT_CHURCH_ID))
@@ -2878,11 +3025,12 @@ function boot() {
       return;
     }
 
+    const origin = explicitWebAuthAction;
+    explicitWebAuthAction = null;
+
     try {
-      const profile = await resolveOrClaimPortalProfile(firebaseUser);
+      const profile = await resolveOrClaimPortalProfile(firebaseUser, origin);
       if (!profile) {
-        await signOut(auth);
-        showAuthError("Unable to load your profile. Please try signing in again.");
         return;
       }
       activateSessionShell(profile, firebaseUser);

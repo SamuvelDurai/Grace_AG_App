@@ -26,54 +26,9 @@ class PastoralCareRepository(private val db: FirebaseFirestore) {
 
   private val auth: FirebaseAuth get() = FirebaseAuth.getInstance()
 
-  private val localAlerts = mutableListOf(
-    PastoralCareAlert(
-      alertId = "pca_001",
-      churchId = "church_main",
-      memberUid = "u_david",
-      memberName = "Bro. David Thomas",
-      memberPhone = "+91 98765 43210",
-      membershipId = "GAG-2026-0001",
-      careType = PastoralCareType.BIRTHDAY,
-      eventDate = "Today",
-      milestoneYear = 28,
-      notes = "Active youth worship team member & prayer cell participant",
-      locationDetails = "Anna Nagar, Chennai",
-      status = PastoralCareStatus.PENDING,
-      isToday = true
-    ),
-    PastoralCareAlert(
-      alertId = "pca_002",
-      churchId = "church_main",
-      memberUid = "u_jebasingh",
-      memberName = "Mr. & Mrs. Jebasingh",
-      memberPhone = "+91 94440 22119",
-      membershipId = "GAG-2026-0002",
-      careType = PastoralCareType.WEDDING_ANNIVERSARY,
-      eventDate = "Today",
-      milestoneYear = 25,
-      notes = "Silver Wedding Jubilee celebration - Family prayer in evening",
-      locationDetails = "Velachery, Chennai",
-      status = PastoralCareStatus.PENDING,
-      isToday = true
-    ),
-    PastoralCareAlert(
-      alertId = "pca_003",
-      churchId = "church_main",
-      memberUid = "u_mary_paul",
-      memberName = "Sis. Mary Paul",
-      memberPhone = "+91 98410 77889",
-      membershipId = "GAG-2026-0003",
-      careType = PastoralCareType.HOSPITAL_VISIT,
-      eventDate = "Today",
-      notes = "Underwent knee replacement surgery yesterday; requested pastor's communion & anointing prayer",
-      locationDetails = "Room 304, Apollo Hospitals, Greams Road, Thousand Lights",
-      status = PastoralCareStatus.PENDING,
-      isToday = true
-    )
-  )
+  private val localAlerts = mutableListOf<PastoralCareAlert>()
 
-  private val _alerts = MutableStateFlow<List<PastoralCareAlert>>(localAlerts.toList())
+  private val _alerts = MutableStateFlow<List<PastoralCareAlert>>(emptyList())
 
   fun observeAlerts(churchId: String = "church_main"): Flow<List<PastoralCareAlert>> {
     if (auth.currentUser == null) {

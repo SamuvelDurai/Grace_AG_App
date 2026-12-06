@@ -1,4 +1,4 @@
-const CACHE_NAME = "grace-ag-pwa-v5";
+const CACHE_NAME = "grace-ag-pwa-v7";
 const STATIC_ASSETS = [
   "./",
   "./index.html",

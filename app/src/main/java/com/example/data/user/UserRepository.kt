@@ -23,42 +23,106 @@ class UserRepository(private val db: FirebaseFirestore) {
 
   private val auth: FirebaseAuth get() = FirebaseAuth.getInstance()
 
+  data class UserProfileFetchResult(
+    val profile: UserProfile?,
+    val confirmedFromServer: Boolean
+  )
+
+  data class UserProfileSnapshot(
+    val profile: UserProfile?,
+    val isFromCache: Boolean
+  )
+
   fun observeUserProfile(uid: String): Flow<UserProfile?> {
+    return observeUserProfileWithServerStatus(uid).map { it.profile }
+  }
+
+  fun observeUserProfileWithServerStatus(uid: String): Flow<UserProfileSnapshot> {
     val docRef = db.collection("users").document(uid)
     return docRef.snapshots()
       .map { snapshot ->
-        if (snapshot.exists()) {
+        val profile = if (snapshot.exists()) {
           snapshot.toObject(UserProfile::class.java)?.let {
             if (it.uid.isBlank()) it.copy(uid = snapshot.id) else it
           }
         } else {
           null
         }
+        UserProfileSnapshot(
+          profile = profile,
+          isFromCache = snapshot.metadata.isFromCache
+        )
       }
       .catch { error ->
         if (error is CancellationException) throw error
         handleFirestoreError(error, OperationType.GET, docRef.path)
-        emit(null)
+        emit(UserProfileSnapshot(profile = null, isFromCache = true))
       }
   }
 
-  suspend fun getUserProfile(uid: String): UserProfile? {
-    if (auth.currentUser == null) return null
+  suspend fun getUserProfile(uid: String): UserProfile? = getUserProfileFromServer(uid).profile
+
+  suspend fun getUserProfileFromServer(uid: String): UserProfileFetchResult {
+    if (auth.currentUser == null) return UserProfileFetchResult(null, false)
     val docRef = db.collection("users").document(uid)
     return try {
-      val snapshot = docRef.get().await()
-      if (snapshot.exists()) {
+      val snapshot = docRef.get(com.google.firebase.firestore.Source.SERVER).await()
+      val profile = if (snapshot.exists()) {
         snapshot.toObject(UserProfile::class.java)?.let {
           if (it.uid.isBlank()) it.copy(uid = snapshot.id) else it
         }
       } else {
         null
       }
+      UserProfileFetchResult(profile = profile, confirmedFromServer = true)
     } catch (e: CancellationException) {
       throw e
-    } catch (e: Exception) {
-      handleFirestoreError(e, OperationType.GET, docRef.path)
-      null
+    } catch (serverErr: Exception) {
+      try {
+        val cached = docRef.get().await()
+        val profile = if (cached.exists()) {
+          cached.toObject(UserProfile::class.java)?.let {
+            if (it.uid.isBlank()) it.copy(uid = cached.id) else it
+          }
+        } else {
+          null
+        }
+        UserProfileFetchResult(profile = profile, confirmedFromServer = !cached.metadata.isFromCache)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        handleFirestoreError(serverErr, OperationType.GET, docRef.path)
+        UserProfileFetchResult(profile = null, confirmedFromServer = false)
+      }
+    }
+  }
+
+  suspend fun isAccountDeleted(uid: String): Boolean {
+    if (auth.currentUser == null || uid.isBlank()) return false
+    val docRef = db.collection("deletedAccounts").document(uid)
+    return try {
+      docRef.get(com.google.firebase.firestore.Source.SERVER).await().exists()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      try {
+        docRef.get().await().exists()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        false
+      }
+    }
+  }
+
+  suspend fun clearDeletedAccountTombstone(uid: String) {
+    if (auth.currentUser == null || uid.isBlank()) return
+    try {
+      db.collection("deletedAccounts").document(uid).delete().await()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Exception) {
+      // Best-effort cleanup when user explicitly re-registers
     }
   }
 
@@ -76,7 +140,7 @@ class UserRepository(private val db: FirebaseFirestore) {
       throw e
     } catch (e: Exception) {
       handleFirestoreError(e, OperationType.GET, docRef.path)
-      false
+      true
     }
   }
 
@@ -179,6 +243,7 @@ class UserRepository(private val db: FirebaseFirestore) {
     val docRef = db.collection("users").document(uid)
 
     val payload = hashMapOf<String, Any?>(
+      "uid" to uid,
       "displayName" to profile.displayName,
       "phoneNumber" to profile.phoneNumber,
       "email" to profile.email,

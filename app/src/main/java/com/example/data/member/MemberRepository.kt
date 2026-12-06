@@ -31,56 +31,17 @@ class MemberRepository(private val db: FirebaseFirestore) {
   val familyRepository: FamilyRepository = FamilyRepository(db)
   val celebrationRepository: CelebrationRepository = CelebrationRepository(db)
 
-  // Local fallback used strictly when FirebaseAuth has no signed-in user (unit tests)
-  private val inMemoryMembers = mutableListOf(
-    BelieverMember(
-      memberId = "mem_1",
-      uid = "local_member_1",
-      membershipId = "GAG-2026-0001",
-      fullName = "David Thomas",
-      phoneNumber = "9876543210",
-      email = "david.thomas@example.com",
-      dateOfBirth = "15/05/1990",
-      gender = "Male",
-      address = "42, Cross Street, Chennai",
-      churchJoiningDate = "10/01/2023",
-      membershipStatus = "ACTIVE",
-      baptismStatus = "BAPTIZED",
-      baptismDate = "12/04/2015",
-      baptismPlace = "GRACE AG, Chennai",
-      baptizedBy = "Rev. Dr. Thomas Paul",
-      ministryGroup = "Worship & Choir",
-      verificationToken = "GAG-VERIFY-GAG-2026-0001"
-    ),
-    BelieverMember(
-      memberId = "mem_2",
-      uid = "local_member_2",
-      membershipId = "GAG-2026-0002",
-      fullName = "Grace Priya",
-      phoneNumber = "9876543211",
-      email = "grace@example.com",
-      dateOfBirth = "22/08/1994",
-      gender = "Female",
-      address = "18, Church Road, Chennai",
-      churchJoiningDate = "05/03/2023",
-      membershipStatus = "ACTIVE",
-      baptismStatus = "BAPTIZED",
-      baptismDate = "14/06/2018",
-      baptismPlace = "Bethel Chapel",
-      baptizedBy = "Pastor Stephen",
-      ministryGroup = "Sunday School",
-      verificationToken = "GAG-VERIFY-GAG-2026-0002"
-    )
-  )
+  // Local in-memory store used strictly for offline JVM unit tests (starts empty; never seeds demo accounts)
+  private val inMemoryMembers = mutableListOf<BelieverMember>()
 
   private val inMemoryApplications = mutableListOf<MembershipApplication>()
-  private val _membersFlow = MutableStateFlow<List<BelieverMember>>(inMemoryMembers.toList())
+  private val _membersFlow = MutableStateFlow<List<BelieverMember>>(emptyList())
   private val _pendingAppsFlow = MutableStateFlow<List<MembershipApplication>>(emptyList())
 
   fun observeMemberByUid(uid: String): Flow<BelieverMember?> {
     if (auth.currentUser == null) {
       return _membersFlow.map { list ->
-        list.find { it.uid == uid } ?: list.firstOrNull()
+        list.find { it.uid == uid }
       }
     }
 
@@ -117,7 +78,7 @@ class MemberRepository(private val db: FirebaseFirestore) {
 
   suspend fun getMemberByUid(uid: String, churchId: String? = null): BelieverMember? {
     if (auth.currentUser == null) {
-      return inMemoryMembers.find { it.uid == uid } ?: inMemoryMembers.firstOrNull()
+      return inMemoryMembers.find { it.uid == uid }
     }
     return try {
       val directDoc = db.collection("believers").document("mem_$uid").get().await()

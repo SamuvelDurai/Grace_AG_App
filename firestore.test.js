@@ -1907,10 +1907,229 @@ test("Announcements and Events support hybrid image attachments, validate URL/si
   await assertSucceeds(pastorDb.collection("events").doc("evt_img_1").delete());
 });
 
+test("New believer sign-up checks own non-existent pastorInvites cleanly, completes full registration, and can re-apply or join existing family", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("churches").doc("church_main").set({
+      churchId: "church_main",
+      name: "GRACE AG",
+      defaultLanguage: "en",
+      adminUid: "existing_admin_uid"
+    });
+    await db.collection("pastorInvites").doc("email_other.pastor@church.org").set({
+      inviteId: "email_other.pastor@church.org",
+      churchId: "church_main",
+      displayName: "Pastor Other",
+      emailLower: "other.pastor@church.org",
+      role: "PASTOR",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("head_signup_fam").set({
+      uid: "head_signup_fam",
+      displayName: "Bro. Thomas",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "APPROVED",
+      familyId: "fam_head_signup_fam"
+    });
+    await db.collection("families").doc("fam_head_signup_fam").set({
+      familyId: "fam_head_signup_fam",
+      churchId: "church_main",
+      familyName: "Thomas Family",
+      headUid: "head_signup_fam",
+      headMemberId: "mem_head_signup_fam",
+      headName: "Bro. Thomas",
+      dependentMembers: [],
+      linkedMemberUids: ["head_signup_fam"],
+      sharedSubscriptionStatus: "PENDING"
+    });
+  });
 
+  const newBelieverDb = testEnv.authenticatedContext("brand_new_uid", {
+    email: "New.Believer@example.com"
+  }).firestore();
 
+  // 1. Initial sign-up checks: non-existent users doc, own non-existent pastorInvites doc, and church doc all succeed
+  await assertSucceeds(newBelieverDb.collection("churches").doc("church_main").get());
+  await assertSucceeds(newBelieverDb.collection("users").doc("brand_new_uid").get());
+  await assertSucceeds(newBelieverDb.collection("pastorInvites").doc("email_new.believer@example.com").get());
+  await assertSucceeds(newBelieverDb.collection("membershipApplications").doc("brand_new_uid").get());
 
+  // Cannot probe or list someone else's pastor invite
+  await assertFails(newBelieverDb.collection("pastorInvites").doc("email_other.pastor@church.org").get());
+  await assertFails(newBelieverDb.collection("pastorInvites").get());
 
+  // 2. Create initial BELIEVER/PENDING user profile
+  await assertSucceeds(
+    newBelieverDb.collection("users").doc("brand_new_uid").set({
+      uid: "brand_new_uid",
+      displayName: "New Believer",
+      email: "New.Believer@example.com",
+      phoneNumber: "",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "PENDING",
+      familyId: "fam_brand_new_uid",
+      photoUrl: "",
+      profileCompleted: false
+    })
+  );
 
+  // 3. Complete believer registration writes (user update, application, believer record, family, celebration)
+  await assertSucceeds(
+    newBelieverDb.collection("users").doc("brand_new_uid").set({
+      uid: "brand_new_uid",
+      displayName: "Sister Grace",
+      phoneNumber: "9876543210",
+      email: "New.Believer@example.com",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "PENDING",
+      membershipId: "GAG-2026-0099",
+      familyId: "fam_brand_new_uid",
+      profileCompleted: true
+    }, { merge: true })
+  );
+  await assertSucceeds(
+    newBelieverDb.collection("membershipApplications").doc("brand_new_uid").set({
+      applicationId: "brand_new_uid",
+      uid: "brand_new_uid",
+      churchId: "church_main",
+      fullName: "Sister Grace",
+      phoneNumber: "9876543210",
+      status: "PENDING"
+    }, { merge: true })
+  );
+  await assertSucceeds(
+    newBelieverDb.collection("believers").doc("mem_brand_new_uid").set({
+      memberId: "mem_brand_new_uid",
+      uid: "brand_new_uid",
+      churchId: "church_main",
+      membershipId: "GAG-2026-0099",
+      fullName: "Sister Grace",
+      familyId: "fam_brand_new_uid",
+      familyRole: "FAMILY_HEAD"
+    }, { merge: true })
+  );
+  await assertSucceeds(
+    newBelieverDb.collection("families").doc("fam_brand_new_uid").set({
+      familyId: "fam_brand_new_uid",
+      churchId: "church_main",
+      familyName: "Sister Grace Family",
+      headUid: "brand_new_uid",
+      headMemberId: "mem_brand_new_uid",
+      headName: "Sister Grace",
+      dependentMembers: [],
+      linkedMemberUids: ["brand_new_uid"],
+      sharedSubscriptionStatus: "PENDING"
+    }, { merge: true })
+  );
 
+  // 4. Joining an existing family: add self to target family FIRST, then adopt familyId on /users/{uid}
+  await assertSucceeds(
+    newBelieverDb.collection("families").doc("fam_head_signup_fam").update({
+      linkedMemberUids: ["head_signup_fam", "brand_new_uid"],
+      dependentMembers: [
+        {
+          id: "linked_brand_new_uid",
+          name: "Sister Grace",
+          relationship: "Spouse",
+          linkedUid: "brand_new_uid"
+        }
+      ],
+      updatedAt: "2026-12-05T00:00:00Z"
+    })
+  );
+  await assertSucceeds(
+    newBelieverDb.collection("users").doc("brand_new_uid").update({
+      familyId: "fam_head_signup_fam"
+    })
+  );
+
+  // 5. Rejected believer can re-submit their membershipApplication as PENDING, but cannot self-approve
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("membershipApplications").doc("brand_new_uid").update({
+      status: "REJECTED"
+    });
+  });
+  await assertFails(
+    newBelieverDb.collection("membershipApplications").doc("brand_new_uid").update({
+      status: "APPROVED"
+    })
+  );
+  await assertSucceeds(
+    newBelieverDb.collection("membershipApplications").doc("brand_new_uid").update({
+      fullName: "Sister Grace Updated",
+      status: "PENDING"
+    })
+  );
+});
+
+test("Deleted accounts tombstones allow Admin/Pastor creation, owner check/cleanup, and block cross-user probing or spoofing", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    const db = context.firestore();
+    await db.collection("users").doc("admin_del").set({
+      uid: "admin_del",
+      displayName: "Super Admin",
+      role: "SUPER_ADMIN",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("pastor_del").set({
+      uid: "pastor_del",
+      displayName: "Pastor Thomas",
+      role: "PASTOR",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("target_del").set({
+      uid: "target_del",
+      displayName: "Deleted Believer",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+    await db.collection("users").doc("other_del").set({
+      uid: "other_del",
+      displayName: "Other Believer",
+      role: "BELIEVER",
+      churchId: "church_main",
+      accountStatus: "APPROVED"
+    });
+  });
+
+  const adminDb = testEnv.authenticatedContext("admin_del").firestore();
+  const pastorDb = testEnv.authenticatedContext("pastor_del").firestore();
+  const targetDb = testEnv.authenticatedContext("target_del").firestore();
+  const otherDb = testEnv.authenticatedContext("other_del").firestore();
+
+  // Normal believer can check their own non-existent deletedAccounts doc cleanly (exists=false)
+  await assertSucceeds(targetDb.collection("deletedAccounts").doc("target_del").get());
+
+  // Regular believer cannot forge or read another user's tombstone
+  await assertFails(
+    otherDb.collection("deletedAccounts").doc("target_del").set({
+      uid: "target_del",
+      churchId: "church_main"
+    })
+  );
+
+  // Pastor/Admin can create tombstone and delete /users/{uid}
+  await assertSucceeds(
+    pastorDb.collection("deletedAccounts").doc("target_del").set({
+      uid: "target_del",
+      churchId: "church_main",
+      deletedByUid: "pastor_del"
+    })
+  );
+  await assertSucceeds(adminDb.collection("users").doc("target_del").delete());
+
+  // Deleted user can read own tombstone (to trigger forced logout); another believer cannot read or list tombstones
+  await assertSucceeds(targetDb.collection("deletedAccounts").doc("target_del").get());
+  await assertFails(otherDb.collection("deletedAccounts").doc("target_del").get());
+  await assertFails(otherDb.collection("deletedAccounts").get());
+
+  // Deleted user can clear their own tombstone upon explicit fresh Sign Up
+  await assertSucceeds(targetDb.collection("deletedAccounts").doc("target_del").delete());
+});
 
